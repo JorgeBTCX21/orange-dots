@@ -1,0 +1,71 @@
+# Builds standalone desktop executables (no Python needed) for Windows, macOS and Linux,
+# with the JS libraries bundled, and attaches them to the GitHub Release of a version tag.
+name: Desktop builds
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: orange-dots-windows-x64.exe
+            sep: ";"
+          - os: macos-latest
+            asset: orange-dots-macos-arm64
+            sep: ":"
+          - os: macos-13
+            asset: orange-dots-macos-x64
+            sep: ":"
+          - os: ubuntu-22.04
+            asset: orange-dots-linux-x64
+            sep: ":"
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Bundle JS libraries (offline)
+        run: npm install --no-audit --no-fund && npm run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build executable
+        run: |
+          pip install pyinstaller==6.10.0
+          pyinstaller --onefile --name orange-dots --add-data "app${{ matrix.sep }}app" server.py
+      - name: Rename
+        run: |
+          if [ -f dist/orange-dots.exe ]; then mv dist/orange-dots.exe "dist/${{ matrix.asset }}"; else mv dist/orange-dots "dist/${{ matrix.asset }}"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          draft: true

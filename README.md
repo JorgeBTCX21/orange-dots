@@ -35,17 +35,35 @@ Paste an output descriptor or an xpub (multisig included) and Orange Dots draws 
 - A strict Content-Security-Policy only lets the page talk to its own server.
 - The JS libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) are bundled into the Docker image. Running from source without a build, they come from jsDelivr with pinned versions. Either way they never receive addresses.
 
-## Desktop
+## Desktop (Windows, macOS, Linux)
 
-Requirements: Python 3.8+ (standard library only).
+### Standalone app (no Python needed)
+
+Download the file for your system from the [Releases](../../releases) page. The builds come from GitHub Actions, with a `SHA256SUMS.txt` to verify them.
+
+| System | File | How to open |
+|---|---|---|
+| Windows | `orange-dots-windows-x64.exe` | Double-click. SmartScreen may warn because the build is unsigned: *More info → Run anyway*. |
+| macOS (Apple Silicon / Intel) | `orange-dots-macos-arm64` / `orange-dots-macos-x64` | `chmod +x` the file, then right-click → *Open* the first time (Gatekeeper, unsigned build). |
+| Linux | `orange-dots-linux-x64` | `chmod +x orange-dots-linux-x64 && ./orange-dots-linux-x64` |
+
+A small terminal window runs the local server and your browser opens <http://127.0.0.1:8735>. Close that window to quit.
+
+### From source (Python 3.8+, standard library only)
+
+| System | Start |
+|---|---|
+| Windows | double-click `start.bat` |
+| macOS | double-click `start.command` |
+| Linux | `./start.sh` |
+
+Or directly:
 
 ```sh
 python3 server.py                                  # mempool.space, or your node at umbrel.local:3006
 python3 server.py --node http://192.168.1.50:3006  # your node at another address
 python3 server.py --sources node                   # never use mempool.space
 ```
-
-On Windows, double-click `start.bat`. Then open <http://127.0.0.1:8735>.
 
 You can also click **Try demo** to see it working without a wallet.
 
@@ -85,11 +103,13 @@ npm install && npm run build   # optional: bundles the JS libraries into app/ven
 git tag v0.1.0 && git push --tags
 ```
 
-The tag triggers GitHub Actions, which builds a multi-arch image (amd64 + arm64) and publishes it to `ghcr.io/<owner>/orange-dots`.
+The tag triggers two GitHub Actions workflows:
+- **Docker image:** builds a multi-arch image (amd64 + arm64) and publishes it to `ghcr.io/<owner>/orange-dots`.
+- **Desktop builds:** builds standalone executables for Windows, macOS (arm64 and x64) and Linux, and attaches them to a **draft** release, which you review and publish by hand.
 
 ## How it works
 
-1. The descriptor is parsed and addresses are derived in the browser, for the receive and change chains, until a gap of N unused addresses (20 by default).
+1. The descriptor is parsed and addresses are derived in the browser with BIP32 public derivation (`xpub → /0/i` receive and `/1/i` change), until a gap of N unused addresses (20 by default). For multisig, each key is derived at the same index and the keys are sorted (BIP67, for `sortedmulti`) before building the script. Taproot uses the BIP86 key tweak.
 2. The history of each address comes from `/api/address/:addr/txs` on the selected mempool, through the local server.
 3. The net effect of each transaction on the wallet gives the entries (+) and exits (−).
 4. Entries are priced with `/api/v1/historical-price`, interpolating when the data is sparse. Exits remove BTC at the current average cost.

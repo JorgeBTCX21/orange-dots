@@ -25,11 +25,14 @@ import json
 import os
 import re
 import socketserver
+import sys
 import urllib.error
 import urllib.request
 import webbrowser
 
-APP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app")
+# When packaged as a standalone executable (PyInstaller), the app files live in a temp dir.
+BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+APP_DIR = os.path.join(BASE_DIR, "app")
 
 ADDRESS = r"address/[a-zA-Z0-9]{14,90}/txs(/chain/[0-9a-f]{64})?"
 PRICES = r"v1/prices|v1/historical-price\?currency=[A-Z]{3}(&timestamp=\d{1,12})?"

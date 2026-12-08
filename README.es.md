@@ -13,12 +13,13 @@ Pegas un descriptor o una xpub, también de multifirma, y Orange Dots dibuja el 
 - **Escritorio:** se conecta a **mempool.space**, sin necesidad de nodo, o a **tu nodo**, según lo que elijas en la página. Con mempool.space, ese servicio ve las direcciones que consultas y tu IP, y la página te avisa de ello.
 - **Umbrel:** solo a través de **tu nodo**, con la app Mempool. Nada sale de tu red.
 
-## Arranque rápido (escritorio)
+## Arranque rápido (escritorio: Windows, macOS y Linux)
 
-```sh
-python3 server.py
-# Windows: doble clic en start.bat
-```
+- **Sin instalar nada:** descarga el ejecutable de tu sistema desde *Releases* (Windows `.exe`, macOS arm64/x64, Linux).
+- **Con Python 3:**
+  - Windows: doble clic en `start.bat`.
+  - macOS: doble clic en `start.command`.
+  - Linux: `./start.sh`.
 
 Abre <http://127.0.0.1:8735>, elige «mempool.space» o «Mi nodo», pega el descriptor y pulsa **Analizar**. Comprueba que la «primera dirección de recepción» coincide con la de tu wallet.
 
