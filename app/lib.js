@@ -1,4 +1,4 @@
-// Single place where external libraries are loaded.
+// Orange Dots: the single place where external libraries are loaded.
 // The Docker image bundles pinned copies in ./vendor/ (see build.mjs), so the app runs fully
 // offline on a node. When running from source without a build, it falls back to jsDelivr
 // with the same pinned versions.

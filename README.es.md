@@ -1,35 +1,35 @@
-# Entry Points
+# Orange Dots
 
-**Cada entrada de bitcoin sobre la gráfica del precio, con tu coste medio. Directamente desde tu nodo.**
+**Cada entrada de bitcoin como un punto naranja sobre la gráfica del precio, con tu precio medio.**
 
-Pegas un descriptor o una xpub, también de multifirma, y Entry Points dibuja el precio de BTC con un punto por cada entrada a tu wallet, más grande cuantos más sats. También muestra la línea de tu precio medio y tu rentabilidad actual. Es solo de lectura: nunca pide claves privadas.
+Pegas un descriptor o una xpub, también de multifirma, y Orange Dots dibuja el precio de BTC con un punto por cada entrada a tu wallet, más grande cuantos más sats. También muestra la línea de tu precio medio y tu rentabilidad actual. Al hacer clic en un punto ves la fecha, la hora, el bloque, la cantidad y el precio, con un enlace a la transacción en la mempool. Es solo de lectura: nunca pide claves privadas.
 
 [Read in English](README.md)
 
-![Demo de Entry Points](docs/screenshot.jpg)
+![Demo de Orange Dots](docs/screenshot.jpg)
 
-## Arranque rápido
+## Dos formas de usarlo
+
+- **Escritorio:** se conecta a **mempool.space**, sin necesidad de nodo, o a **tu nodo**, según lo que elijas en la página. Con mempool.space, ese servicio ve las direcciones que consultas y tu IP, y la página te avisa de ello.
+- **Umbrel:** solo a través de **tu nodo**, con la app Mempool. Nada sale de tu red.
+
+## Arranque rápido (escritorio)
 
 ```sh
-python3 server.py --mempool http://umbrel.local:3006
+python3 server.py
 # Windows: doble clic en start.bat
 ```
 
-Abre <http://127.0.0.1:8735>, pega el descriptor y pulsa **Analizar**. Comprueba que la «primera dirección de recepción» coincide con la de tu wallet.
+Abre <http://127.0.0.1:8735>, elige «mempool.space» o «Mi nodo», pega el descriptor y pulsa **Analizar**. Comprueba que la «primera dirección de recepción» coincide con la de tu wallet.
 
 - **Sparrow:** Settings → Export → Output Descriptor.
 - **Specter:** Settings → Export.
 
-## Enlaces y testnet
+Si tu nodo no está en `umbrel.local:3006`, ejecuta `python3 server.py --node http://IP-DE-TU-NODO:3006`.
 
-- **Enlaces:** haz clic en un punto de la gráfica, o en «Ver ↗» en la tabla, para abrir la transacción en la mempool.
-- **Prácticas en testnet:** puedes usar testnet4, signet o testnet3. En Sparrow, *Tools → Restart in → Testnet4*: crea una wallet (también multifirma), pide monedas a un faucet, haz unas cuantas transacciones y pega el descriptor. Con una `tpub`/`vpub` la red cambia sola. Las monedas de prueba se valoran al precio real de BTC para que practiques el flujo completo.
+## Practicar en testnet
 
-## Privacidad
-
-- El descriptor no se guarda ni se registra, y solo viaja a **tu** mempool.
-- El servidor solo reenvía unas pocas consultas de solo lectura: historial de direcciones y precios.
-- Nunca uses un mempool público con tu descriptor real.
+En Sparrow, crea una wallet en Testnet4 o Signet (también multifirma), pide monedas a un faucet, haz algunas transacciones y pega el descriptor. Con una `tpub`/`vpub` la red cambia sola.
 
 ## Qué calcula
 

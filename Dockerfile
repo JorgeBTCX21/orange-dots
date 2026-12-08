@@ -11,9 +11,11 @@ COPY server.py ./
 COPY app ./app
 COPY --from=vendor /build/app/vendor ./app/vendor
 
+# Defaults = desktop behaviour (mempool.space or your node). The Umbrel package sets SOURCES=node.
 ENV HOST=0.0.0.0 \
     PORT=8735 \
-    MEMPOOL_URL=http://umbrel.local:3006 \
+    SOURCES=public,node \
+    NODE_URL=http://umbrel.local:3006 \
     PYTHONUNBUFFERED=1
 
 EXPOSE 8735

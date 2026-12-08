@@ -1,4 +1,4 @@
-import { t, setLang, lang, locale, guessLang } from './i18n.js';
+import { t, setLang, locale, guessLang } from './i18n.js';
 import { parseInput, makeDeriver, isBareKey, defaultTypeFor } from './wallet.js';
 import { Chart } from './lib.js';
 
@@ -7,25 +7,33 @@ const SAT = 1e8;
 const DAY = 86400;
 
 // ---------- Preferences (never the descriptor) ----------
-const PREFS_KEY = 'entry-points-prefs';
-const PRICES_KEY = 'entry-points-prices';
+const PREFS_KEY = 'orange-dots-prefs';
+const PRICES_KEY = 'orange-dots-prices';
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
-const prefs = Object.assign({ lang: guessLang(), network: 'main', currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
+const prefs = Object.assign({ lang: guessLang(), network: 'main', source: null, currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
 const savePrefs = () => store.set(PREFS_KEY, prefs);
 
-// ---------- Node API ----------
-let config = { explorer: '', networks: {} };
-const api = () => $('api').value.replace(/\/$/, '');
+// ---------- Server configuration ----------
+// sources: which mainnet backends this install allows ("public" = mempool.space, "node" = your own).
+let config = { sources: ['public'], defaultSource: 'public', testnets: [], explorers: {}, nodeUrl: null };
 const isTest = (net) => net !== 'main';
-// Address data: mainnet from your node; test networks through the server's /<net>/api routes.
-const addrApi = (net) => (isTest(net) ? `/${net}/api` : api());
-const explorerBase = (net) => (isTest(net) ? (config.networks[net] || `https://mempool.space/${net}`) : $('explorer').value).replace(/\/$/, '');
-const txUrl = (txid) => `${explorerBase(state.network)}/tx/${txid}`;
+// Every request goes to this server, which forwards it: /api/<source or test network>/...
+const routeFor = (net, source) => `/api/${isTest(net) ? net : source}`;
+// Prices always come from the selected mainnet source (test coins have no price of their own).
+const priceRoute = (source) => `/api/${source}`;
+function explorerBase(net, source) {
+  let url = config.explorers[isTest(net) ? net : source] || '';
+  if (url === 'auto') url = `${location.protocol}//${location.hostname}:3006`;
+  return url.replace(/\/$/, '');
+}
+const txUrl = (txid) => `${explorerBase(state.network, state.source)}/tx/${txid}`;
+const whereLabel = () => (isTest(state.network) ? `mempool.space (${state.network})` : state.source === 'node' ? t('whereNode') : 'mempool.space');
 
-async function getJSON(path, base = api()) {
+// ---------- Network ----------
+async function getJSON(base, path) {
   for (let attempt = 0; attempt < 4; attempt++) {
     let r;
     try { r = await fetch(base + path); } catch { throw new Error(t('errNetwork')); }
@@ -37,11 +45,11 @@ async function getJSON(path, base = api()) {
 }
 
 async function txsOf(addr) {
-  const base = addrApi(state.network);
-  const all = await getJSON(`/address/${addr}/txs`, base);
+  const base = routeFor(state.network, state.source);
+  const all = await getJSON(base, `/address/${addr}/txs`);
   let confirmed = all.filter((x) => x.status.confirmed);
   while (confirmed.length >= 25) {
-    const next = await getJSON(`/address/${addr}/txs/chain/${confirmed[confirmed.length - 1].txid}`, base);
+    const next = await getJSON(base, `/address/${addr}/txs/chain/${confirmed[confirmed.length - 1].txid}`);
     if (!next.length) break;
     all.push(...next);
     confirmed = next;
@@ -79,11 +87,11 @@ async function scan(der, gap) {
 
 // ---------- Prices ----------
 async function priceHistory(cur) {
-  const r = await getJSON(`/v1/historical-price?currency=${cur}`);
+  const r = await getJSON(priceRoute(state.source), `/v1/historical-price?currency=${cur}`);
   return (r.prices || []).filter((p) => p[cur] > 0).map((p) => ({ t: p.time, p: p[cur] })).sort((a, b) => a.t - b.t);
 }
 async function priceAt(cur, ts) {
-  const r = await getJSON(`/v1/historical-price?currency=${cur}&timestamp=${ts}`);
+  const r = await getJSON(priceRoute(state.source), `/v1/historical-price?currency=${cur}&timestamp=${ts}`);
   const p = (r.prices || [])[0];
   return p && p[cur] > 0 ? { t: p.time, p: p[cur] } : null;
 }
@@ -103,7 +111,7 @@ function toMoves(txs, mine) {
   return txs.map((x) => {
     const inSum = x.vout.filter((o) => mine.has(o.scriptpubkey_address)).reduce((s, o) => s + o.value, 0);
     const outSum = x.vin.filter((v) => v.prevout && mine.has(v.prevout.scriptpubkey_address)).reduce((s, v) => s + v.prevout.value, 0);
-    return { txid: x.txid, t: x.status.block_time || now, pending: !x.status.confirmed, net: inSum - outSum };
+    return { txid: x.txid, t: x.status.block_time || now, height: x.status.block_height ?? null, pending: !x.status.confirmed, net: inSum - outSum };
   }).filter((m) => m.net !== 0).sort((a, b) => a.t - b.t);
 }
 
@@ -134,16 +142,16 @@ function demoMoves() {
   const moves = [];
   for (let ts = now - Math.round(4.6 * 365 * DAY); ts < now - 20 * DAY; ts += Math.round((25 + rnd() * 50) * DAY)) {
     const big = rnd() < 0.15;
-    moves.push({ txid: `demo${ts}`.padEnd(64, '0'), t: ts, pending: false, net: Math.round((big ? 0.04 + rnd() * 0.08 : 0.003 + rnd() * 0.02) * SAT) });
+    moves.push({ txid: `demo${ts}`.padEnd(64, '0'), t: ts, height: null, pending: false, net: Math.round((big ? 0.04 + rnd() * 0.08 : 0.003 + rnd() * 0.02) * SAT) });
   }
   const k = Math.floor(moves.length * 0.7);
-  moves.splice(k, 0, { txid: `demoout${moves[k].t}`.padEnd(64, '0'), t: moves[k].t - 5 * DAY, pending: false, net: -Math.round(0.05 * SAT) });
+  moves.splice(k, 0, { txid: `demoout${moves[k].t}`.padEnd(64, '0'), t: moves[k].t - 5 * DAY, height: null, pending: false, net: -Math.round(0.05 * SAT) });
   return moves;
 }
 
 // ---------- Formatting ----------
 const mask = '•••••';
-const money = (v, digits = 0) => (prefs.hidden ? mask : new Intl.NumberFormat(locale(), { style: 'currency', currency: state.currency, maximumFractionDigits: digits }).format(v));
+const money = (v) => (prefs.hidden ? mask : new Intl.NumberFormat(locale(), { style: 'currency', currency: state.currency, maximumFractionDigits: 0 }).format(v));
 const marketMoney = (v) => new Intl.NumberFormat(locale(), { style: 'currency', currency: state.currency, maximumFractionDigits: 0 }).format(v);
 const amount = (btcs, sign = '') => {
   if (prefs.hidden) return mask;
@@ -151,11 +159,34 @@ const amount = (btcs, sign = '') => {
   return `${sign}${btcs.toLocaleString(locale(), { minimumFractionDigits: 8, maximumFractionDigits: 8 })} ₿`;
 };
 const pct = (x) => (x == null ? '—' : `${x >= 0 ? '+' : ''}${x.toLocaleString(locale(), { maximumFractionDigits: 1 })} %`);
-const date = (ts, long = false) => new Date(ts * 1000).toLocaleDateString(locale(), long ? { day: 'numeric', month: 'long', year: 'numeric' } : { day: '2-digit', month: 'short', year: 'numeric' });
+const date = (ts) => new Date(ts * 1000).toLocaleDateString(locale(), { day: '2-digit', month: 'short', year: 'numeric' });
+const dateTime = (ts) => new Date(ts * 1000).toLocaleString(locale(), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const cssVar = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- UI ----------
-let state = null, chart = null;
+let state = null, chart = null, pinned = null;
+
+// Interaction mode that gives priority to the dots: the nearest entry/exit within reach of the
+// pointer (its radius + 10 px); otherwise the price on the line at the pointer's date.
+Chart.Interaction.modes.dots = (ch, e) => {
+  let best = null, bestD = Infinity;
+  for (const di of [2, 3]) {
+    const meta = ch.getDatasetMeta(di);
+    meta.data.forEach((el, index) => {
+      const d = Math.hypot(el.x - e.x, el.y - e.y);
+      const reach = (el.options?.radius ?? 6) + 10;
+      if (d <= reach && d < bestD) { best = { element: el, datasetIndex: di, index }; bestD = d; }
+    });
+  }
+  if (best) return [best];
+  const line = ch.getDatasetMeta(0).data;
+  if (!line.length) return [];
+  let i = 0, j = line.length - 1;
+  while (j - i > 1) { const m = (i + j) >> 1; if (line[m].x <= e.x) i = m; else j = m; }
+  const index = Math.abs(line[i].x - e.x) <= Math.abs(line[j].x - e.x) ? i : j;
+  return [{ element: line[index], datasetIndex: 0, index }];
+};
 
 function status(text, busy = false, error = false) {
   $('status').textContent = text;
@@ -165,7 +196,7 @@ function status(text, busy = false, error = false) {
 
 function render() {
   if (!state) return;
-  const { moves, series, now, currency } = state;
+  const { moves, now } = state;
   const edits = store.get(PRICES_KEY, {});
   const r = compute(moves, edits, now);
   const cls = r.pnl >= 0 ? 'pos' : 'neg';
@@ -183,12 +214,12 @@ function render() {
 
   renderTable(edits);
   renderChart(r);
+  if (pinned) showPin(pinned.m, pinned.x, pinned.y);
   document.querySelectorAll('[data-range]').forEach((b) => b.classList.toggle('on', b.dataset.range === prefs.range));
   $('btnLog').classList.toggle('on', prefs.log);
   $('btnUnit').textContent = prefs.unit === 'sats' ? 'sats' : '₿';
   $('btnHide').classList.toggle('on', prefs.hidden);
   $('btnHide').title = prefs.hidden ? t('show') : t('hide');
-  document.body.classList.toggle('demo', !!state.demo);
 }
 
 function renderTable(edits) {
@@ -199,12 +230,12 @@ function renderTable(edits) {
       const entry = m.net > 0;
       const edited = entry && edits[m.txid] != null;
       const p = entry && m.used > 0 ? (now / m.used - 1) * 100 : null;
-      const tx = state.demo ? '<span class="muted">demo</span>' : `<a class="txlink" href="${txUrl(m.txid)}" target="_blank" rel="noopener noreferrer">${t('viewTx')} ↗ <code>${m.txid.slice(0, 8)}…</code></a>`;
+      const tx = state.demo ? '<span class="muted">demo</span>' : `<a class="txlink" href="${txUrl(m.txid)}" target="_blank" rel="noopener noreferrer">${esc(t('openOn', { where: whereLabel() }))} <code>${m.txid.slice(0, 8)}…</code></a>`;
       return `<tr>
-        <td>${date(m.t)}${m.pending ? ` · <em>${t('pending')}</em>` : ''}</td>
+        <td>${dateTime(m.t)}${m.pending ? ` · <em>${t('pending')}</em>` : ''}</td>
         <td><span class="tag ${entry ? 'in' : 'out'}">${entry ? t('in') : t('out')}</span></td>
         <td>${amount(b, entry ? '' : '−')}</td>
-        <td>${entry ? `<input data-tx="${m.txid}" class="${edited ? 'edited' : ''}" type="number" min="0" step="1" value="${Math.round(m.used)}" title="${t('marketPrice', { p: marketMoney(m.price) })}">` : marketMoney(m.price)}</td>
+        <td>${entry ? `<input data-tx="${m.txid}" class="${edited ? 'edited' : ''}" type="number" min="0" step="1" value="${Math.round(m.used)}" title="${esc(t('marketPrice', { p: marketMoney(m.price) }))}">` : marketMoney(m.price)}</td>
         <td>${money(b * now)}</td>
         <td class="${p == null ? '' : p >= 0 ? 'pos' : 'neg'}">${entry ? pct(p) : ''}</td>
         <td>${tx}</td></tr>`;
@@ -215,6 +246,44 @@ function renderTable(edits) {
     if (isNaN(v)) delete e[inp.dataset.tx]; else e[inp.dataset.tx] = v;
     store.set(PRICES_KEY, e); render();
   }));
+}
+
+// Pinned card: date + time, block, amount, price, return and the link to the transaction.
+function showPin(m, x, y) {
+  pinned = { m, x, y };
+  const entry = m.net > 0;
+  const b = Math.abs(m.net) / SAT;
+  const price = entry ? m.used : m.price;
+  const ret = entry && price > 0 ? (state.now / price - 1) * 100 : null;
+  const link = state.demo ? '' : `<a class="go" href="${txUrl(m.txid)}" target="_blank" rel="noopener noreferrer">${esc(t('openOn', { where: whereLabel() }))}</a><code>${m.txid}</code>`;
+  const pin = $('pin');
+  pin.innerHTML = `
+    <button class="x" aria-label="${t('close')}">×</button>
+    <span class="tag ${entry ? 'in' : 'out'}">${entry ? t('in') : t('out')}</span>
+    <dl>
+      <dt>${t('pinDate')}</dt><dd>${dateTime(m.t)}</dd>
+      <dt>${t('pinBlock')}</dt><dd>${m.pending ? t('pinPending') : m.height != null ? m.height.toLocaleString(locale()) : '—'}</dd>
+      <dt>${t('pinAmount')}</dt><dd>${amount(b, entry ? '' : '−')}</dd>
+      <dt>${t('pinPrice')}</dt><dd>${marketMoney(price)}</dd>
+      ${entry ? `<dt>${t('pinToday')}</dt><dd class="${ret >= 0 ? 'pos' : 'neg'}">${pct(ret)}</dd>` : ''}
+    </dl>${link}`;
+  pin.hidden = false;
+  setTooltip(false);
+  const box = pin.parentElement.getBoundingClientRect();
+  const w = pin.offsetWidth, h = pin.offsetHeight;
+  let left = x + 16, top = y - h / 2;
+  if (left + w > box.width) left = x - w - 16;
+  pin.style.left = `${Math.max(4, left)}px`;
+  pin.style.top = `${Math.min(Math.max(4, top), box.height - h - 4)}px`;
+  pin.querySelector('.x').addEventListener('click', hidePin);
+}
+function hidePin() { pinned = null; $('pin').hidden = true; setTooltip(true); }
+// The hover tooltip is hidden while a card is pinned, so they never overlap.
+function setTooltip(on) {
+  if (!chart || chart.options.plugins.tooltip.enabled === on) return;
+  chart.options.plugins.tooltip.enabled = on;
+  chart.tooltip.setActiveElements([], { x: 0, y: 0 });
+  chart.update('none');
 }
 
 function renderChart(r) {
@@ -249,14 +318,13 @@ function renderChart(r) {
   };
   const options = {
     responsive: true, maintainAspectRatio: false, animation: false,
-    interaction: { mode: 'nearest', intersect: false },
+    interaction: { mode: 'dots', intersect: false },
     onClick: (evt, els) => {
       const hit = els.find((e) => e.datasetIndex >= 2);
-      if (!hit || state.demo) return;
-      const m = chart.data.datasets[hit.datasetIndex].data[hit.index].m;
-      window.open(txUrl(m.txid), '_blank', 'noopener,noreferrer');
+      if (!hit) return hidePin();
+      showPin(chart.data.datasets[hit.datasetIndex].data[hit.index].m, hit.element.x, hit.element.y);
     },
-    onHover: (evt, els) => { evt.native.target.style.cursor = !state.demo && els.some((e) => e.datasetIndex >= 2) ? 'pointer' : 'default'; },
+    onHover: (evt, els) => { evt.native.target.style.cursor = els.some((e) => e.datasetIndex >= 2) ? 'pointer' : 'default'; },
     scales: {
       x: { type: 'linear', min: t0 * 1000, max: nowTs * 1000, grid: { color: grid }, ticks: { color: muted, maxTicksLimit: 7, callback: (v) => new Date(v).toLocaleDateString(locale(), { month: 'short', year: '2-digit' }) } },
       y: { type: prefs.log ? 'logarithmic' : 'linear', grid: { color: grid }, ticks: { color: muted, maxTicksLimit: 7, callback: fmtAxis } },
@@ -266,7 +334,10 @@ function renderChart(r) {
       tooltip: {
         filter: (it) => it.datasetIndex !== 1,
         callbacks: {
-          title: (its) => new Date(its[0].parsed.x).toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' }),
+          title: (its) => {
+            const m = its.find((it) => it.raw.m)?.raw.m;
+            return m ? dateTime(m.t) : new Date(its[0].parsed.x).toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' });
+          },
           label: (it) => {
             const m = it.raw.m;
             if (!m) return `${t('tipPrice')}: ${marketMoney(it.parsed.y)}`;
@@ -274,7 +345,7 @@ function renderChart(r) {
             if (m.net < 0) return [`${t('tipExit')}: ${amount(b, '−')}`, `${t('tipPrice')}: ${marketMoney(m.price)}`];
             return [`${t('tipEntry')}: ${amount(b)}`, `${t('tipPrice')}: ${marketMoney(m.used)}`, `${t('tipToday')}: ${pct(m.used > 0 ? (now / m.used - 1) * 100 : null)}`];
           },
-          footer: (its) => (!state.demo && its.some((it) => it.raw.m) ? `↗ ${t('tipClick')}` : ''),
+          footer: (its) => (its.some((it) => it.raw.m) ? t('tipClick') : ''),
         },
       },
     },
@@ -286,10 +357,10 @@ function renderChart(r) {
 function exportCsv() {
   if (!state) return;
   const { moves, now, currency } = state;
-  const rows = [['date', 'type', 'btc', `price_${currency}`, `cost_${currency}`, `value_now_${currency}`, 'return_pct', 'txid']];
+  const rows = [['date', 'block', 'type', 'btc', `price_${currency}`, `cost_${currency}`, `value_now_${currency}`, 'return_pct', 'txid']];
   for (const m of moves) {
     const b = m.net / SAT, price = m.net > 0 ? m.used : m.price;
-    rows.push([new Date(m.t * 1000).toISOString(), m.net > 0 ? 'in' : 'out', b.toFixed(8), price.toFixed(2), (Math.abs(b) * price).toFixed(2), (Math.abs(b) * now).toFixed(2), m.net > 0 && price > 0 ? ((now / price - 1) * 100).toFixed(2) : '', m.txid]);
+    rows.push([new Date(m.t * 1000).toISOString(), m.height ?? '', m.net > 0 ? 'in' : 'out', b.toFixed(8), price.toFixed(2), (Math.abs(b) * price).toFixed(2), (Math.abs(b) * now).toFixed(2), m.net > 0 && price > 0 ? ((now / price - 1) * 100).toFixed(2) : '', m.txid]);
   }
   const blob = new Blob([rows.map((r) => r.join(',')).join('\n')], { type: 'text/csv' });
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${t('csvName')}-${new Date().toISOString().slice(0, 10)}.csv` });
@@ -300,14 +371,13 @@ function exportCsv() {
 async function loadPrices(moves, exact) {
   status(t('loadingPrices'), true);
   const cur = state.currency;
-  const [series, nowP] = await Promise.all([priceHistory(cur).catch(() => []), getJSON('/v1/prices')]);
+  const [series, nowP] = await Promise.all([priceHistory(cur).catch(() => []), getJSON(priceRoute(state.source), '/v1/prices')]);
   const now = nowP[cur];
   let done = 0;
   await pool(moves, 3, async (m) => {
     if (m.pending) { m.price = now; return; }
-    // Prices always come from YOUR node (/api), whatever network the addresses are on.
-    // The node returns the closest point at or before the block; if that point is more than
-    // two hours away (sparse old data), interpolate between the neighbours on both sides instead.
+    // The mempool returns the closest point at or before the block. If it is more than two
+    // hours away (sparse old data), interpolate between the neighbours on both sides instead.
     const hit = exact ? await priceAt(cur, m.t).catch(() => null) : null;
     if (hit && (Math.abs(hit.t - m.t) <= 2 * 3600 || series.length < 2)) m.price = hit.p;
     else m.price = interpolate(series, m.t) ?? hit?.p ?? null;
@@ -321,9 +391,10 @@ async function loadPrices(moves, exact) {
 async function run(demo) {
   $('btnAnalyze').disabled = $('btnDemo').disabled = true;
   $('verify').hidden = true;
+  hidePin();
   try {
-    if (!location.protocol.startsWith('http') && api().startsWith('/')) throw new Error(t('errFile'));
-    state = { currency: prefs.currency, demo, network: prefs.network };
+    if (!location.protocol.startsWith('http')) throw new Error(t('errFile'));
+    state = { currency: prefs.currency, demo, network: prefs.network, source: prefs.source };
     let moves, used = 0;
     if (demo) {
       moves = demoMoves();
@@ -334,11 +405,11 @@ async function run(demo) {
       const notes = der.notices.map((n) => t(n));
       // The key prefix (xpub vs tpub/vpub…) tells which kind of network the wallet lives on.
       if (der.testnet !== isTest(prefs.network)) {
-        setNetwork(der.testnet ? 'testnet4' : 'main');
+        setNetwork(der.testnet ? (config.testnets[0] || 'testnet4') : 'main');
         state.network = prefs.network;
         notes.push(t('netSwitched', { kind: t(der.testnet ? 'kindTest' : 'kindMain'), net: $('network').selectedOptions[0].textContent }));
       }
-      $('verify').innerHTML = `${t('firstAddr', { addr: der.address(0, 0) })}<br>${t('firstAddrHint')}` + notes.map((n) => `<br>${n}`).join('');
+      $('verify').innerHTML = `${t('firstAddr', { addr: esc(der.address(0, 0)) })}<br>${t('firstAddrHint')}` + notes.map((n) => `<br>${esc(n)}`).join('');
       $('verify').hidden = false;
       const res = await scan(der, prefs.gap);
       moves = toMoves(res.txs, res.mine);
@@ -367,6 +438,7 @@ function syncBareType() {
 }
 
 function setNetwork(net) {
+  if (isTest(net) && !config.testnets.includes(net)) net = 'main';
   prefs.network = net; savePrefs();
   $('network').value = net;
   const test = isTest(net);
@@ -374,38 +446,65 @@ function setNetwork(net) {
   $('testBanner').hidden = !test;
   $('netBadge').hidden = !test;
   $('netBadge').textContent = net;
+  syncSourceUi();
+}
+
+function setSource(src) {
+  if (!config.sources.includes(src)) src = config.defaultSource;
+  prefs.source = src; savePrefs();
+  syncSourceUi();
+}
+
+function syncSourceUi() {
+  const both = config.sources.length > 1;
+  document.querySelectorAll('[data-source]').forEach((b) => {
+    b.hidden = !config.sources.includes(b.dataset.source);
+    b.classList.toggle('on', b.dataset.source === prefs.source);
+  });
+  $('sourceBox').querySelector('.seg').hidden = !both;
+  $('sourceBox').querySelector('label').hidden = !both;
+  $('sourceHint').textContent = !both ? t('srcHintNodeOnly') : prefs.source === 'node' ? t('srcHintNode', { url: config.nodeUrl || '' }) : t('srcHintPublic');
+  $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
 }
 
 function applyLang() {
   setLang(prefs.lang);
   document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('on', b.dataset.lang === prefs.lang));
+  syncSourceUi();
   render();
 }
 
-$('desc').addEventListener('input', syncBareType);
-$('btnAnalyze').addEventListener('click', () => run(false));
-$('btnDemo').addEventListener('click', () => run(true));
-setNetwork(prefs.network);
-$('network').addEventListener('change', () => setNetwork($('network').value));
-$('currency').value = prefs.currency;
-$('currency').addEventListener('change', () => { prefs.currency = $('currency').value; savePrefs(); if (state) run(state.demo); });
-$('gap').value = prefs.gap;
-$('gap').addEventListener('change', () => { prefs.gap = Math.max(5, Math.min(200, Number($('gap').value) || 20)); $('gap').value = prefs.gap; savePrefs(); });
-document.querySelectorAll('[data-lang]').forEach((b) => b.addEventListener('click', () => { prefs.lang = b.dataset.lang; savePrefs(); applyLang(); }));
-document.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => { prefs.range = b.dataset.range; savePrefs(); render(); }));
-$('btnLog').addEventListener('click', () => { prefs.log = !prefs.log; savePrefs(); render(); });
-$('btnUnit').addEventListener('click', () => { prefs.unit = prefs.unit === 'btc' ? 'sats' : 'btc'; savePrefs(); render(); });
-$('btnHide').addEventListener('click', () => { prefs.hidden = !prefs.hidden; savePrefs(); render(); });
-$('btnReset').addEventListener('click', () => { store.set(PRICES_KEY, {}); render(); });
-$('btnCsv').addEventListener('click', exportCsv);
-window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+function wire() {
+  $('desc').addEventListener('input', syncBareType);
+  $('btnAnalyze').addEventListener('click', () => run(false));
+  $('btnDemo').addEventListener('click', () => run(true));
+  $('network').addEventListener('change', () => setNetwork($('network').value));
+  document.querySelectorAll('[data-source]').forEach((b) => b.addEventListener('click', () => setSource(b.dataset.source)));
+  $('currency').value = prefs.currency;
+  $('currency').addEventListener('change', () => { prefs.currency = $('currency').value; savePrefs(); if (state) run(state.demo); });
+  $('gap').value = prefs.gap;
+  $('gap').addEventListener('change', () => { prefs.gap = Math.max(5, Math.min(200, Number($('gap').value) || 20)); $('gap').value = prefs.gap; savePrefs(); });
+  document.querySelectorAll('[data-lang]').forEach((b) => b.addEventListener('click', () => { prefs.lang = b.dataset.lang; savePrefs(); applyLang(); }));
+  document.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => { prefs.range = b.dataset.range; savePrefs(); hidePin(); render(); }));
+  $('btnLog').addEventListener('click', () => { prefs.log = !prefs.log; savePrefs(); hidePin(); render(); });
+  $('btnUnit').addEventListener('click', () => { prefs.unit = prefs.unit === 'btc' ? 'sats' : 'btc'; savePrefs(); render(); });
+  $('btnHide').addEventListener('click', () => { prefs.hidden = !prefs.hidden; savePrefs(); render(); });
+  $('btnReset').addEventListener('click', () => { store.set(PRICES_KEY, {}); render(); });
+  $('btnCsv').addEventListener('click', exportCsv);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePin(); });
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+}
 
-fetch('config.json').then((r) => (r.ok ? r.json() : {})).then((c) => {
-  config = Object.assign(config, c);
-  // "auto": the Mempool app on the same device the user is browsing (umbrelOS serves it on :3006).
-  if (config.explorer === 'auto') config.explorer = `${location.protocol}//${location.hostname}:3006`;
-  if (state) render();
-  if (config.explorer) $('explorer').value = config.explorer;
-}).catch(() => {});
+async function init() {
+  try {
+    const r = await fetch('config.json');
+    if (r.ok) config = Object.assign(config, await r.json());
+  } catch {}
+  document.querySelectorAll('#network option').forEach((o) => { o.hidden = o.value !== 'main' && !config.testnets.includes(o.value); });
+  wire();
+  setSource(prefs.source || config.defaultSource);
+  setNetwork(prefs.network);
+  applyLang();
+}
 
-applyLang();
+init();

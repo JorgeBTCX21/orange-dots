@@ -1,5 +1,7 @@
 # Standalone run (any machine with Docker):
-#   MEMPOOL_URL=http://192.168.1.50:3006 docker compose up -d
+#   docker compose up -d                                   -> mempool.space, or your node at umbrel.local
+#   NODE_URL=http://192.168.1.50:3006 docker compose up -d -> your node at another address
+#   SOURCES=node docker compose up -d                      -> only your node, never mempool.space
 # then open http://localhost:8735
 services:
   web:
@@ -8,5 +10,6 @@ services:
     ports:
       - "127.0.0.1:8735:8735"
     environment:
-      MEMPOOL_URL: ${MEMPOOL_URL:-http://umbrel.local:3006}
-      EXPLORER_URL: ${EXPLORER_URL:-}
+      SOURCES: ${SOURCES:-public,node}
+      NODE_URL: ${NODE_URL:-http://umbrel.local:3006}
+      NODE_EXPLORER_URL: ${NODE_EXPLORER_URL:-}

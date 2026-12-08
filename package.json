@@ -1,8 +1,8 @@
 {
-  "name": "entry-points",
+  "name": "orange-dots",
   "version": "0.1.0",
   "private": true,
-  "description": "Bitcoin entry points and cost basis from your own node",
+  "description": "Every bitcoin entry on the price chart, with your cost basis",
   "license": "MIT",
   "type": "module",
   "scripts": {

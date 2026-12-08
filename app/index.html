@@ -3,17 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Entry Points</title>
-<meta name="description" content="Bitcoin entry points and cost basis from your own node">
+<title>Orange Dots</title>
+<meta name="description" content="Every bitcoin entry on the price chart, with your cost basis">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css"></head>
+<link rel="stylesheet" href="styles.css">
+</head>
 <body>
 <header class="topbar">
   <div class="brand">
     <img src="icon.svg" alt="" width="32" height="32">
-    <span>Entry Points</span>
+    <span>Orange Dots</span>
     <span id="netBadge" class="netbadge" hidden></span>
   </div>
   <div class="seg" role="group" aria-label="Language">
@@ -58,20 +59,15 @@
       </div>
     </div>
 
-    <details>
-      <summary data-i18n="connection"></summary>
-      <div class="grid">
-        <div>
-          <label for="api" data-i18n="apiLabel"></label>
-          <input id="api" value="/api">
-          <div class="hint" data-i18n="apiHint"></div>
-        </div>
-        <div>
-          <label for="explorer" data-i18n="explorerLabel"></label>
-          <input id="explorer" value="http://umbrel.local:3006">
-        </div>
+    <div id="sourceBox" class="source">
+      <label data-i18n="sourceLabel"></label>
+      <div class="seg wide" role="radiogroup" aria-label="Source">
+        <button data-source="public"><span data-i18n="srcPublic"></span></button>
+        <button data-source="node"><span data-i18n="srcNode"></span></button>
       </div>
-    </details>
+      <div id="sourceHint" class="hint"></div>
+    </div>
+    <div id="publicWarn" class="warn" hidden data-i18n="publicWarn"></div>
 
     <div class="actions">
       <button id="btnAnalyze" class="primary" data-i18n="analyze"></button>
@@ -106,7 +102,10 @@
         <span><i class="tri"></i><span data-i18n="legSells"></span></span>
         <span><i class="dash"></i><span data-i18n="legAvg"></span></span>
       </div>
-      <div class="canvas"><canvas id="chart"></canvas></div>
+      <div class="canvas">
+        <canvas id="chart"></canvas>
+        <div id="pin" class="pin" hidden role="dialog"></div>
+      </div>
       <div class="hint" data-i18n="clickHint"></div>
     </div>
 

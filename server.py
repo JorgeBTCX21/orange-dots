@@ -1,14 +1,23 @@
-"""Entry Points - local server.
+"""Orange Dots - local server.
 
 Serves the web app from ./app and forwards a small allow-list of read-only
-mempool API calls to your own node, so the browser avoids CORS and your
-descriptor never leaves your network. Python standard library only.
+mempool API calls, so the browser avoids CORS. Python standard library only.
+
+Data sources for mainnet:
+  public  a public mempool instance (default https://mempool.space). Easiest, but that
+          service sees the addresses you look up.
+  node    your own mempool (e.g. the Umbrel app). Nothing leaves your network.
+Test networks (testnet4, signet, testnet3) always use public instances: test coins are worthless.
 
 Configuration (flags or environment variables):
-    --mempool  / MEMPOOL_URL   your mempool instance   (default http://umbrel.local:3006)
-    --explorer / EXPLORER_URL  base URL for tx links    (default: same as MEMPOOL_URL)
-    --host     / HOST          bind address             (default 127.0.0.1)
-    --port     / PORT          port                     (default 8735)
+  --sources         / SOURCES            "public,node" (desktop) or "node" (Umbrel)   default public,node
+  --default-source  / DEFAULT_SOURCE     source selected on first visit               default: first in SOURCES
+  --node            / NODE_URL           your mempool                                  default http://umbrel.local:3006
+  --node-explorer   / NODE_EXPLORER_URL  base URL for tx links on your node ("auto" = same host, port 3006)
+  --public          / PUBLIC_URL         public mempool                                default https://mempool.space
+  --testnets        / TESTNETS           "true" or "false"                             default true
+  --host            / HOST               bind address                                  default 127.0.0.1
+  --port            / PORT               port                                          default 8735
 """
 import argparse
 import http.server
@@ -22,21 +31,9 @@ import webbrowser
 
 APP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app")
 
-# Only these read-only endpoints are forwarded: the server is not an open proxy.
-# Mainnet goes to your node; test networks (worthless coins, for practice) to public instances.
-ADDRESS = r"/address/[a-zA-Z0-9]{14,90}/txs(/chain/[0-9a-f]{64})?$"
-ALLOWED = [
-    re.compile(r"^/api" + ADDRESS),
-    re.compile(r"^/(testnet4|signet|testnet)/api" + ADDRESS),
-    re.compile(r"^/api/v1/prices$"),
-    re.compile(r"^/api/v1/historical-price\?currency=[A-Z]{3}(&timestamp=\d{1,12})?$"),
-]
-TEST_NETWORKS = {
-    "testnet4": os.environ.get("TESTNET4_URL", "https://mempool.space/testnet4"),
-    "signet": os.environ.get("SIGNET_URL", "https://mempool.space/signet"),
-    "testnet": os.environ.get("TESTNET3_URL", "https://mempool.space/testnet"),
-}
-
+ADDRESS = r"address/[a-zA-Z0-9]{14,90}/txs(/chain/[0-9a-f]{64})?"
+PRICES = r"v1/prices|v1/historical-price\?currency=[A-Z]{3}(&timestamp=\d{1,12})?"
+ROUTE = re.compile(r"^/api/(?P<src>[a-z0-9]+)/(?P<rest>.+)$")
 
 # The page may only talk to this server. jsDelivr is allowed solely as a fallback when the
 # vendored libraries are missing (running from source without `npm run build`).
@@ -52,7 +49,9 @@ CSP = "; ".join([
 ])
 
 
-def make_handler(mempool, explorer):
+def make_handler(bases, explorers, client_config):
+    """bases: source -> mempool base URL. Only these sources are reachable."""
+
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **kw):
             super().__init__(*a, directory=APP_DIR, **kw)
@@ -61,19 +60,21 @@ def make_handler(mempool, explorer):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy", CSP)
+            if not self.path.startswith("/api/") and self.path != "/config.json":
+                self.send_header("Cache-Control", "no-cache")  # always revalidate after an update
             super().end_headers()
 
         def do_GET(self):
             if self.path == "/config.json":
-                cfg = {"explorer": explorer, "networks": TEST_NETWORKS}
-                return self.reply(200, json.dumps(cfg).encode(), "application/json")
-            net = self.path.split("/")[1]
-            if self.path.startswith("/api/") or (net in TEST_NETWORKS and self.path.startswith(f"/{net}/api/")):
-                if not any(p.match(self.path) for p in ALLOWED):
+                return self.reply(200, json.dumps(client_config).encode(), "application/json")
+            m = ROUTE.match(self.path)
+            if self.path.startswith("/api/"):
+                if not m or m["src"] not in bases:
+                    return self.reply(403, b"Source not allowed", "text/plain")
+                allowed = ADDRESS if m["src"] not in ("public", "node") else f"{ADDRESS}|{PRICES}"
+                if not re.fullmatch(allowed, m["rest"]):
                     return self.reply(403, b"Endpoint not allowed", "text/plain")
-                if net in TEST_NETWORKS:
-                    return self.forward(TEST_NETWORKS[net], self.path[len(net) + 1:])
-                return self.forward(mempool, self.path)
+                return self.forward(bases[m["src"]], "/api/" + m["rest"])
             return super().do_GET()
 
         def reply(self, code, body, ctype):
@@ -85,7 +86,7 @@ def make_handler(mempool, explorer):
             self.wfile.write(body)
 
         def forward(self, base, path):
-            req = urllib.request.Request(base.rstrip("/") + path, headers={"User-Agent": "entry-points"})
+            req = urllib.request.Request(base.rstrip("/") + path, headers={"User-Agent": "orange-dots"})
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     self.reply(r.status, r.read(), r.headers.get("Content-Type", "application/json"))
@@ -102,19 +103,53 @@ def make_handler(mempool, explorer):
 
 def main():
     env = os.environ.get
-    p = argparse.ArgumentParser(description="Entry Points local server")
-    p.add_argument("--mempool", default=env("MEMPOOL_URL", "http://umbrel.local:3006"))
-    p.add_argument("--explorer", default=env("EXPLORER_URL"))
+    p = argparse.ArgumentParser(description="Orange Dots local server")
+    p.add_argument("--sources", default=env("SOURCES", "public,node"))
+    p.add_argument("--default-source", default=env("DEFAULT_SOURCE"))
+    p.add_argument("--node", default=env("NODE_URL") or env("MEMPOOL_URL") or "http://umbrel.local:3006")
+    p.add_argument("--node-explorer", default=env("NODE_EXPLORER_URL"))
+    p.add_argument("--public", default=env("PUBLIC_URL", "https://mempool.space"))
+    p.add_argument("--testnets", default=env("TESTNETS", "true"))
     p.add_argument("--host", default=env("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("PORT", "8735")))
     p.add_argument("--no-browser", action="store_true")
     a = p.parse_args()
 
+    sources = [s.strip() for s in a.sources.split(",") if s.strip() in ("public", "node")]
+    if not sources:
+        p.error("--sources must contain 'public' and/or 'node'")
+    default = a.default_source if a.default_source in sources else sources[0]
+    public = a.public.rstrip("/")
+
+    bases, explorers = {}, {}
+    if "public" in sources:
+        bases["public"], explorers["public"] = public, public
+    if "node" in sources:
+        bases["node"], explorers["node"] = a.node, a.node_explorer or a.node
+    nets = []
+    if a.testnets.lower() in ("1", "true", "yes", "on"):
+        for net in ("testnet4", "signet", "testnet"):
+            url = env(f"{net.upper()}_URL" if net != "testnet" else "TESTNET3_URL", f"https://mempool.space/{net}")
+            bases[net] = explorers[net] = url
+            nets.append(net)
+
+    client_config = {
+        "sources": sources,
+        "defaultSource": default,
+        "testnets": nets,
+        "explorers": explorers,
+        "nodeUrl": a.node if "node" in sources else None,
+        "publicUrl": public if "public" in sources else None,
+    }
+
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
-    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(a.mempool, a.explorer or a.mempool)) as srv:
+    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(bases, explorers, client_config)) as srv:
         url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}/"
-        print(f"Entry Points on {url}  ->  mempool: {a.mempool}")
+        print(f"Orange Dots on {url}")
+        print(f"  sources: {', '.join(sources)} (default {default})")
+        if "node" in sources:
+            print(f"  node:    {a.node}")
         print("Ctrl+C to stop.")
         if not a.no_browser:
             webbrowser.open(url)
