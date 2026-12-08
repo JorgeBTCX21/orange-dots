@@ -1,0 +1,7 @@
+.git
+node_modules
+app/vendor
+docs
+umbrel-app-store
+*.md
+*.csv

@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entry Points</title>
+<meta name="description" content="Bitcoin entry points and cost basis from your own node">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&family=Source+Sans+3:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css"></head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <img src="icon.svg" alt="" width="32" height="32">
+    <span>Entry Points</span>
+    <span id="netBadge" class="netbadge" hidden></span>
+  </div>
+  <div class="seg" role="group" aria-label="Language">
+    <button data-lang="es">ES</button><button data-lang="en">EN</button>
+  </div>
+</header>
+
+<main>
+  <p class="sub" data-i18n="subtitle"></p>
+
+  <section class="card">
+    <label for="desc" data-i18n="descLabel"></label>
+    <textarea id="desc" spellcheck="false" autocomplete="off" data-i18n-ph="descPlaceholder"></textarea>
+    <div class="hint" data-i18n="descHint"></div>
+
+    <div class="grid">
+      <div id="typeBox" hidden>
+        <label for="type" data-i18n="addrType"></label>
+        <select id="type">
+          <option value="wpkh" data-i18n="typeWpkh"></option>
+          <option value="sh-wpkh" data-i18n="typeShWpkh"></option>
+          <option value="pkh" data-i18n="typePkh"></option>
+          <option value="tr" data-i18n="typeTr"></option>
+        </select>
+      </div>
+      <div>
+        <label for="network" data-i18n="network"></label>
+        <select id="network">
+          <option value="main" data-i18n="netMain"></option>
+          <option value="testnet4" data-i18n="netTestnet4"></option>
+          <option value="signet" data-i18n="netSignet"></option>
+          <option value="testnet" data-i18n="netTestnet3"></option>
+        </select>
+      </div>
+      <div>
+        <label for="currency" data-i18n="currency"></label>
+        <select id="currency"><option>EUR</option><option>USD</option><option>CHF</option><option>GBP</option><option>CAD</option><option>AUD</option><option>JPY</option></select>
+      </div>
+      <div>
+        <label for="gap" data-i18n="gap"></label>
+        <input id="gap" type="number" min="5" max="200" value="20">
+      </div>
+    </div>
+
+    <details>
+      <summary data-i18n="connection"></summary>
+      <div class="grid">
+        <div>
+          <label for="api" data-i18n="apiLabel"></label>
+          <input id="api" value="/api">
+          <div class="hint" data-i18n="apiHint"></div>
+        </div>
+        <div>
+          <label for="explorer" data-i18n="explorerLabel"></label>
+          <input id="explorer" value="http://umbrel.local:3006">
+        </div>
+      </div>
+    </details>
+
+    <div class="actions">
+      <button id="btnAnalyze" class="primary" data-i18n="analyze"></button>
+      <button id="btnDemo" class="ghost" data-i18n="demo"></button>
+      <span id="status" role="status"></span>
+    </div>
+    <div id="progress" class="progress" hidden><div></div></div>
+    <div id="verify" class="verify" hidden></div>
+    <div id="testBanner" class="testbanner" hidden data-i18n="testnetNotice"></div>
+  </section>
+
+  <section id="results" hidden>
+    <div class="kpis" id="kpis"></div>
+
+    <div class="card">
+      <div class="cardhead">
+        <h2 data-i18n="chartTitle"></h2>
+        <div class="tools">
+          <div class="seg" role="group" aria-label="Range">
+            <button data-range="1" data-i18n="range1"></button><button data-range="3" data-i18n="range3"></button><button data-range="5" data-i18n="range5"></button><button data-range="all" data-i18n="rangeAll"></button>
+          </div>
+          <button id="btnLog" class="chip" data-i18n="log"></button>
+          <button id="btnUnit" class="chip">₿</button>
+          <button id="btnHide" class="chip icon" aria-label="Hide amounts">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--blue)"></i><span data-i18n="legPrice"></span></span>
+        <span><i class="dot" style="background:var(--orange)"></i><span data-i18n="legBuys"></span></span>
+        <span><i class="tri"></i><span data-i18n="legSells"></span></span>
+        <span><i class="dash"></i><span data-i18n="legAvg"></span></span>
+      </div>
+      <div class="canvas"><canvas id="chart"></canvas></div>
+      <div class="hint" data-i18n="clickHint"></div>
+    </div>
+
+    <div class="card">
+      <div class="cardhead">
+        <h2 data-i18n="movesTitle"></h2>
+        <div class="tools">
+          <button id="btnCsv" class="chip" data-i18n="exportCsv"></button>
+          <button id="btnReset" class="chip" data-i18n="resetPrices"></button>
+        </div>
+      </div>
+      <div class="hint" data-i18n="movesHint"></div>
+      <div class="tablewrap"><table id="table"></table></div>
+    </div>
+  </section>
+
+  <footer data-i18n="footer"></footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

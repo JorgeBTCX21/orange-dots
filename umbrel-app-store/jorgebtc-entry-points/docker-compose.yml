@@ -1,0 +1,20 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      # Format: <app-id>_<docker-service-name>_1
+      APP_HOST: jorgebtc-entry-points_web_1
+      APP_PORT: 8735
+
+  web:
+    # Pin the digest printed by the GitHub Actions run (Docker image workflow).
+    image: ghcr.io/jorgecrego/entry-points:0.1.0@sha256:REPLACE_WITH_DIGEST
+    user: "1000:1000"
+    init: true
+    restart: on-failure
+    environment:
+      # Mempool app (declared as a dependency), reached inside the Umbrel network.
+      MEMPOOL_URL: "http://$APP_MEMPOOL_IP:$APP_MEMPOOL_PORT"
+      # Tx links open in the user's browser: "auto" = same host, port 3006.
+      EXPLORER_URL: "auto"

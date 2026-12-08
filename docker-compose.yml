@@ -1,0 +1,12 @@
+# Standalone run (any machine with Docker):
+#   MEMPOOL_URL=http://192.168.1.50:3006 docker compose up -d
+# then open http://localhost:8735
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8735:8735"
+    environment:
+      MEMPOOL_URL: ${MEMPOOL_URL:-http://umbrel.local:3006}
+      EXPLORER_URL: ${EXPLORER_URL:-}
