@@ -1,10 +1,10 @@
-// Bundles the pinned libraries into app/vendor/ so the app needs no CDN.
-// Run with: npm install && npm run build   (the Docker image does this automatically)
+// Bundles the pinned libraries and fonts into app/vendor/ so the app loads nothing from the internet.
+// Run with: npm install && npm run build   (the Docker image and desktop builds do this automatically)
 import { build } from 'esbuild';
-import { copyFileSync, mkdirSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 
 const out = 'app/vendor';
-mkdirSync(out, { recursive: true });
+mkdirSync(`${out}/fonts`, { recursive: true });
 
 for (const [file, pkg] of [['bip32.js', '@scure/bip32'], ['btc-signer.js', '@scure/btc-signer']]) {
   await build({
@@ -14,4 +14,19 @@ for (const [file, pkg] of [['bip32.js', '@scure/bip32'], ['btc-signer.js', '@scu
   });
 }
 copyFileSync('node_modules/chart.js/dist/chart.umd.js', `${out}/chart.umd.js`);
-console.log(`Vendored libraries written to ${out}/`);
+
+// Fonts (SIL Open Font License) from @fontsource, latin subset only.
+const fonts = [
+  ['Montserrat', 'montserrat', [600, 700, 800]],
+  ['Source Sans 3', 'source-sans-3', [400, 600]],
+];
+let css = '';
+for (const [family, id, weights] of fonts) {
+  for (const w of weights) {
+    const file = `${id}-latin-${w}-normal.woff2`;
+    copyFileSync(`node_modules/@fontsource/${id}/files/${file}`, `${out}/fonts/${file}`);
+    css += `@font-face{font-family:'${family}';font-style:normal;font-weight:${w};font-display:swap;src:url(fonts/${file}) format('woff2');}\n`;
+  }
+}
+writeFileSync(`${out}/fonts.css`, css);
+console.log(`Vendored libraries and fonts written to ${out}/`);

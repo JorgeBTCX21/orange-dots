@@ -28,12 +28,15 @@ Paste an output descriptor or an xpub (multisig included) and Orange Dots draws 
 
 ## Privacy model
 
-- The descriptor is never stored or logged. It is turned into addresses in your browser.
+Full details, with every network request per mode: [PRIVACY.md](PRIVACY.md).
+
+- The xpub or descriptor never leaves your browser, not even to the local server. It is never stored or logged.
 - **mempool.space mode:** that service sees the addresses you look up and your IP address. The page warns you about this. Use it for practice or watch-only wallets you don't mind exposing.
 - **Node mode:** addresses and prices only travel to your own Mempool instance.
 - The bundled server forwards only an allow-list of read-only endpoints (address history and prices) to the configured sources. It is not an open proxy, and it binds to `127.0.0.1` by default.
-- A strict Content-Security-Policy only lets the page talk to its own server.
-- The JS libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) are bundled into the Docker image. Running from source without a build, they come from jsDelivr with pinned versions. Either way they never receive addresses.
+- A strict Content-Security-Policy only lets the page talk to its own server. No analytics, no telemetry, no outside fonts.
+- The JS libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are bundled into the executables and the Docker image. Running from source without `node build.mjs`, the libraries come from jsDelivr with pinned versions. Either way they never receive addresses.
+- `python -m unittest discover -s tests` checks all of this; CI runs it on every push.
 
 ## Desktop (Windows, macOS, Linux)
 
@@ -86,7 +89,9 @@ NODE_URL=http://192.168.1.50:3006 docker compose up -d
 
 ## Umbrel
 
-A ready-made community app store lives in [`umbrel-app-store/`](umbrel-app-store/). It runs the app with `SOURCES=node`, reaching the Mempool app through `$APP_MEMPOOL_IP:$APP_MEMPOOL_PORT`. Its README has the publishing checklist.
+Install it from the community app store [JorgeCrego/orange-dots-umbrel-app-store](https://github.com/JorgeCrego/orange-dots-umbrel-app-store): in umbrelOS, open *App Store → ⋯ → Community App Stores*, paste that URL and install **Orange Dots**. It needs the Mempool app.
+
+On Umbrel the app runs with `SOURCES=node`, reaching the Mempool app through `$APP_MEMPOOL_IP:$APP_MEMPOOL_PORT`. The public source is disabled, so addresses never leave your node. Test networks still use mempool.space (worthless coins); the store's compose sets `TESTNETS`, change it to `"false"` to turn them off.
 
 ## Practice on testnet
 

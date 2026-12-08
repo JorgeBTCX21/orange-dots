@@ -38,15 +38,21 @@ ADDRESS = r"address/[a-zA-Z0-9]{14,90}/txs(/chain/[0-9a-f]{64})?"
 PRICES = r"v1/prices|v1/historical-price\?currency=[A-Z]{3}(&timestamp=\d{1,12})?"
 ROUTE = re.compile(r"^/api/(?P<src>[a-z0-9]+)/(?P<rest>.+)$")
 
-# The page may only talk to this server. jsDelivr is allowed solely as a fallback when the
-# vendored libraries are missing (running from source without `npm run build`).
+# Content-Security-Policy: the page may only connect to this server (connect-src 'self'), so
+# neither the descriptor nor any address can be sent anywhere else from the browser.
+# With the vendored build (Docker image, desktop executables) nothing at all is loaded from
+# the internet. Running from source without `npm run build`, jsDelivr is allowed only to load
+# the pinned JS libraries (scripts, never data).
+VENDORED = os.path.isfile(os.path.join(APP_DIR, "vendor", "bip32.js"))
 CSP = "; ".join([
     "default-src 'self'",
-    "script-src 'self' https://cdn.jsdelivr.net",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com",
+    "script-src 'self'" + ("" if VENDORED else " https://cdn.jsdelivr.net"),
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self'",
     "img-src 'self' data:",
-    "connect-src 'self' https://cdn.jsdelivr.net",
+    "connect-src 'self'",
+    "form-action 'none'",
+    "frame-ancestors 'self'",
     "object-src 'none'",
     "base-uri 'none'",
 ])

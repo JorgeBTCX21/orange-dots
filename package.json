@@ -9,6 +9,8 @@
     "build": "node build.mjs"
   },
   "dependencies": {
+    "@fontsource/montserrat": "^5.0.0",
+    "@fontsource/source-sans-3": "^5.0.0",
     "@scure/bip32": "1.4.0",
     "@scure/btc-signer": "1.4.0",
     "chart.js": "4.4.1"

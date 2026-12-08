@@ -1,0 +1,136 @@
+"""Privacy tests: nothing about the wallet may leave the machine except to the source the user chose.
+
+Run: python -m unittest discover -s tests
+"""
+import http.server
+import os
+import re
+import socketserver
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import server  # noqa: E402
+
+ADDR = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    """Fake mempool that records every request it receives."""
+    hits = []
+
+    def do_GET(self):
+        Upstream.hits.append((self.server.label, self.path))
+        body = b"[]"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def serve(handler, label=None):
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
+    srv.label = label
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def get(url):
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+
+
+class NodeOnlyMode(unittest.TestCase):
+    """Umbrel configuration: SOURCES=node. The public mempool must be unreachable."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.node, node_url = serve(Upstream, "node")
+        cls.public, public_url = serve(Upstream, "public")
+        bases = {"node": node_url}  # "public" deliberately absent
+        cfg = {"sources": ["node"], "defaultSource": "node", "testnets": [], "explorers": {"node": "auto"}}
+        cls.app, cls.url = serve(server.make_handler(bases, {}, cfg))
+
+    def setUp(self):
+        Upstream.hits.clear()
+
+    def test_address_goes_to_node_only(self):
+        code, _, _ = get(f"{self.url}/api/node/address/{ADDR}/txs")
+        self.assertEqual(code, 200)
+        self.assertEqual(Upstream.hits, [("node", f"/api/address/{ADDR}/txs")])
+
+    def test_public_source_is_refused(self):
+        for path in (f"/api/public/address/{ADDR}/txs", "/api/public/v1/prices"):
+            code, _, _ = get(self.url + path)
+            self.assertEqual(code, 403, path)
+        self.assertEqual(Upstream.hits, [])
+
+    def test_test_networks_refused_when_disabled(self):
+        code, _, _ = get(f"{self.url}/api/testnet4/address/tb1qzva4erlxzvafm2n3fa64ffg5j6t6ttxvct6kvp/txs")
+        self.assertEqual(code, 403)
+        self.assertEqual(Upstream.hits, [])
+
+    def test_unknown_endpoints_refused(self):
+        for path in ("/api/node/v1/fees/recommended", "/api/node/address/../../etc/txs",
+                     f"/api/node/address/{ADDR}/utxo", "/api/node/tx/abc", "/api/http://evil/x"):
+            code, _, _ = get(self.url + path)
+            self.assertEqual(code, 403, path)
+        self.assertEqual(Upstream.hits, [])
+
+    def test_prices_go_to_node(self):
+        get(f"{self.url}/api/node/v1/historical-price?currency=EUR&timestamp=1704067200")
+        self.assertEqual(Upstream.hits, [("node", "/api/v1/historical-price?currency=EUR&timestamp=1704067200")])
+
+    def test_csp_blocks_other_connections(self):
+        _, headers, _ = get(self.url + "/")
+        csp = headers.get("Content-Security-Policy", "")
+        self.assertIn("connect-src 'self'", csp)
+        self.assertIn("form-action 'none'", csp)
+        self.assertNotIn("googleapis", csp)
+        self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
+
+
+class StaticFiles(unittest.TestCase):
+    """The page itself must not reference outside hosts, except the pinned library fallback."""
+
+    ALLOWED = {
+        "https://cdn.jsdelivr.net/npm/@scure/bip32@1.4.0/+esm",
+        "https://cdn.jsdelivr.net/npm/@scure/btc-signer@1.4.0/+esm",
+        "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js",
+        "http://www.w3.org/2000/svg",
+        "http://127.0.0.1:8735",
+    }
+
+    def test_no_external_urls(self):
+        app = os.path.join(ROOT, "app")
+        for name in os.listdir(app):
+            path = os.path.join(app, name)
+            if not os.path.isfile(path) or not name.endswith((".js", ".html", ".css", ".svg")):
+                continue
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            for url in re.findall(r"https?://[^\s'\"`)<>]+", text):
+                url = url.rstrip(".,;")
+                self.assertIn(url, self.ALLOWED, f"{name}: unexpected external URL {url}")
+
+    def test_descriptor_never_stored(self):
+        with open(os.path.join(ROOT, "app", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        # Only preferences and edited prices are persisted, never the textarea content.
+        self.assertNotRegex(js, r"localStorage\.setItem\([^)]*desc")
+        self.assertNotRegex(js, r"store\.set\([^)]*desc")
+
+
+if __name__ == "__main__":
+    unittest.main()
