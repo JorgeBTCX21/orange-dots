@@ -343,12 +343,24 @@ function renderChart(r) {
   const years = { '1': 1, '3': 3, '5': 5 }[prefs.range];
   const t0 = years ? Math.max(first, nowTs - years * 365 * DAY) : first;
 
-  let line = series.filter((p) => p.t >= t0);
-  const step = Math.max(1, Math.ceil(line.length / 1500));
-  line = line.filter((_, i) => i % step === 0).map((p) => ({ x: p.t * 1000, y: p.p }));
+  const visible = moves.filter((m) => m.t >= t0);
+
+  // At most ~1500 price points, thinned by time (not by index: old mempool data is
+  // weekly and recent data dense). Every move's own price is added to the line, so
+  // each dot sits exactly on it.
+  const bucket = (nowTs - t0) / 1500;
+  const pts = [];
+  let last = -1;
+  for (const p of series) {
+    if (p.t < t0) continue;
+    const b = Math.floor((p.t - t0) / bucket);
+    if (b !== last) { pts.push(p); last = b; }
+  }
+  visible.forEach((m) => { if (m.price != null) pts.push({ t: m.t, p: m.price }); });
+  pts.sort((a, b) => a.t - b.t);
+  const line = pts.map((p) => ({ x: p.t * 1000, y: p.p }));
   line.push({ x: nowTs * 1000, y: now });
 
-  const visible = moves.filter((m) => m.t >= t0);
   const entries = visible.filter((m) => m.net > 0), exits = visible.filter((m) => m.net < 0);
   const maxS = Math.max(...moves.map((m) => Math.abs(m.net)));
   const radius = (s) => 4 + 16 * Math.sqrt(Math.abs(s) / maxS);
