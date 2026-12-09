@@ -20,6 +20,7 @@ Paste an output descriptor or an xpub (multisig included) and Orange Dots draws 
 
 - **Descriptors and multisig:** `wsh(sortedmulti(...))`, `sh(wsh(...))`, `multi`, `wpkh`, `sh(wpkh)`, `pkh` and `tr` (key path). Sparrow-style `/<0;1>/*` multipath, key origins and checksums are accepted. A bare `xpub`/`ypub`/`zpub` works too.
 - **Several wallets on one chart:** paste one descriptor, xpub or single address per line, optionally named (`Savings: wsh(...)`). Everything adds up into one portfolio; transfers between your own wallets only count their fee, and each dot shows which wallet it belongs to. Loose addresses (or `bitcoin:` URIs) are grouped together.
+- **Your node from anywhere:** type your mempool's IP or name and port in the page (e.g. your Umbrel's Tailscale IP `100.x.y.z`, port `3006`). The same goes for Fulcrum or Electrs, so it works over a VPN without touching the command line.
 - **Fulcrum or Electrs:** look your addresses up on your own Electrum server instead of a mempool. Type its host and port (on Umbrel, Fulcrum listens on `50002` and Electrs on `50001`) and pick TCP or SSL. Prices and transaction links still come from a mempool (your node's or mempool.space), and those requests carry no address.
 - **Cost basis from the chain:** each incoming transaction is priced at its block time with the mempool's price data. Exits reduce your balance at average cost.
 - **A card for every dot:** hover to see the date and amount, and click to pin a card with the timestamp, block, amount, price, return and a link to the transaction on mempool.space or on your node, whichever you connected to.
@@ -85,6 +86,7 @@ NODE_URL=http://192.168.1.50:3006 docker compose up -d
 | `SOURCES` | `public,node,electrum` | Allowed mainnet sources: `public` (mempool.space), `node` (your Mempool) and `electrum` (your Fulcrum / Electrs). At least one mempool is required for prices. |
 | `DEFAULT_SOURCE` | first in `SOURCES` | Source selected on first visit |
 | `NODE_URL` | `http://umbrel.local:3006` | Your Mempool instance |
+| `NODE_FIXED` | `false` | `true` pins `NODE_URL`: the page cannot point "My node" at another mempool (set on Umbrel) |
 | `NODE_EXPLORER_URL` | same as `NODE_URL` | Base URL for tx links on your node (`auto` = same host, port 3006) |
 | `PUBLIC_URL` | `https://mempool.space` | Public Mempool instance |
 | `ELECTRUM_URL` | `tcp://umbrel.local:50001` | Default Electrum server (`tcp://host:port` or `ssl://host:port`); the page can change it |

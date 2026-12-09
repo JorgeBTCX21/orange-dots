@@ -88,6 +88,20 @@
           <select id="elPrices"><option value="node" data-i18n="elPricesNode"></option><option value="public" data-i18n="srcPublic"></option></select>
         </div>
       </div>
+      <div id="nodeBox" class="grid" hidden>
+        <div>
+          <label for="nodeHost" data-i18n="nodeHost"></label>
+          <input id="nodeHost" type="text" spellcheck="false" autocomplete="off" placeholder="umbrel.local">
+        </div>
+        <div>
+          <label for="nodePort" data-i18n="elPort"></label>
+          <input id="nodePort" type="number" min="1" max="65535" placeholder="3006">
+        </div>
+        <div>
+          <label for="nodeProto" data-i18n="nodeProto"></label>
+          <select id="nodeProto"><option value="http">HTTP</option><option value="https">HTTPS</option></select>
+        </div>
+      </div>
       <div id="sourceHint" class="hint"></div>
     </div>
     <div id="publicWarn" class="warn" hidden data-i18n="publicWarn"></div>

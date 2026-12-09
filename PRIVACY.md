@@ -10,7 +10,7 @@ The page only talks to its own local server (`127.0.0.1:8735`, or the app on you
 
 | Mode | Addresses go to | Prices go to | Who learns your addresses |
 |---|---|---|---|
-| Desktop, **My node** | Your Mempool instance (`NODE_URL`) | Your Mempool instance | Nobody but you |
+| Desktop, **My node** | Your Mempool instance (typed in the page, or `NODE_URL`) | Your Mempool instance | Nobody but you |
 | Desktop, **Fulcrum / Electrs** | Your Electrum server (host and port typed in the page, or `ELECTRUM_URL`) | The mempool chosen next to it: your node's or mempool.space. Only the currency and a timestamp, never an address. | Nobody but you |
 | Desktop, **mempool.space** (your choice, with a warning on screen) | `https://mempool.space` | `https://mempool.space` | mempool.space: addresses and your IP. Never the xpub. |
 | Umbrel (`SOURCES=node`) | The Mempool app on your Umbrel | The Mempool app on your Umbrel | Nobody but you. The public source is disabled on the server. |

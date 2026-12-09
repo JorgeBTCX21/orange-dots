@@ -101,6 +101,42 @@ class NodeOnlyMode(unittest.TestCase):
         self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
 
 
+class TypedNode(unittest.TestCase):
+    """Desktop: the page may point "My node" at another mempool (e.g. a Tailscale IP)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.home, home_url = serve(Upstream, "home")
+        cls.away, cls.away_url = serve(Upstream, "away")
+        cfg = {"sources": ["public", "node"], "defaultSource": "node", "testnets": [], "explorers": {}}
+        cls.app, cls.url = serve(server.make_handler({"node": home_url}, {}, cfg, None, True))
+        cls.pinned, cls.pinned_url = serve(server.make_handler({"node": home_url}, {}, cfg, None, False))
+
+    def setUp(self):
+        Upstream.hits.clear()
+
+    def fetch(self, base, header):
+        req = urllib.request.Request(f"{base}/api/node/address/{ADDR}/txs", headers={"X-Node-Url": header})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_typed_mempool_is_used(self):
+        self.assertEqual(self.fetch(self.url, self.away_url), 200)
+        self.assertEqual(Upstream.hits, [("away", f"/api/address/{ADDR}/txs")])
+
+    def test_pinned_server_ignores_page(self):
+        self.assertEqual(self.fetch(self.pinned_url, self.away_url), 200)
+        self.assertEqual([h[0] for h in Upstream.hits], ["home"])
+
+    def test_only_plain_mempool_urls(self):
+        for bad in ("file:///etc/passwd", "http://user:pw@host:1", "http://host:1/api/../x", "gopher://x:1"):
+            self.assertEqual(self.fetch(self.url, bad), 400, bad)
+        self.assertEqual(Upstream.hits, [])
+
+
 class StaticFiles(unittest.TestCase):
     """The page itself must not reference outside hosts, except the pinned library fallback."""
 

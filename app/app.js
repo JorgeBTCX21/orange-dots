@@ -13,7 +13,7 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
-const prefs = Object.assign({ lang: guessLang(), network: 'main', source: null, elHost: null, elPort: null, elProto: null, elPrices: null, currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
+const prefs = Object.assign({ lang: guessLang(), network: 'main', source: null, nodeHost: null, nodePort: null, nodeProto: null, elHost: null, elPort: null, elProto: null, elPrices: null, currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
 const savePrefs = () => store.set(PREFS_KEY, prefs);
 
 // ---------- Server configuration ----------
@@ -36,8 +36,17 @@ function electrumUrl() {
   if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
   return `${$('elProto').value}://${host}:${Number($('elPort').value) || 50001}`;
 }
+// Your mempool as typed in the page (e.g. its Tailscale IP), unless the server pins its own.
+function nodeUrl() {
+  let host = $('nodeHost').value.trim() || 'umbrel.local';
+  if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
+  return `${$('nodeProto').value}://${host}:${Number($('nodePort').value) || 3006}`;
+}
+const nodeTyped = () => config.sources.includes('node') && !config.nodeFixed;
 function explorerBase(net, source) {
-  let url = config.explorers[isTest(net) ? net : mempoolOf(source)] || '';
+  const key = isTest(net) ? net : mempoolOf(source);
+  if (key === 'node' && nodeTyped()) return nodeUrl();
+  let url = config.explorers[key] || '';
   if (url === 'auto') url = `${location.protocol}//${location.hostname}:3006`;
   return url.replace(/\/$/, '');
 }
@@ -48,7 +57,9 @@ const whereLabel = () => (isTest(state.network) ? `mempool.space (${state.networ
 async function getJSON(base, path) {
   for (let attempt = 0; attempt < 4; attempt++) {
     let r;
-    try { r = await fetch(base + path, { headers: { 'X-Orange-Dots': '1' } }); } catch { throw new Error(t('errNetwork')); }
+    const headers = { 'X-Orange-Dots': '1' };
+    if (base === '/api/node' && nodeTyped()) headers['X-Node-Url'] = nodeUrl();
+    try { r = await fetch(base + path, { headers }); } catch { throw new Error(t('errNetwork')); }
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1))); continue; }
     if (!r.ok) {
       const msg = (await r.text()).slice(0, 160);
@@ -524,13 +535,14 @@ function syncSourceUi() {
   $('sourceBox').querySelector('label').hidden = !both;
   const el = prefs.source === 'electrum';
   $('electrumBox').hidden = !el || isTest(prefs.network);
+  $('nodeBox').hidden = !(both && nodeTyped() && mempoolOf(prefs.source) === 'node' && !isTest(prefs.network));
   ['elHost', 'elPort', 'elProto'].forEach((id) => { $(id).disabled = !!config.electrum?.fixed; });
   document.querySelectorAll('#elPrices option').forEach((o) => { o.hidden = !config.sources.includes(o.value); });
   $('elPrices').value = electrumPrices();
   const pricesName = electrumPrices() === 'node' ? t('pricesFromNode') : 'mempool.space';
   $('sourceHint').textContent = !both ? t('srcHintNodeOnly')
     : el ? t(isTest(prefs.network) ? 'srcHintElectrumTest' : 'srcHintElectrum', { prices: pricesName })
-    : prefs.source === 'node' ? t('srcHintNode', { url: config.nodeUrl || '' }) : t('srcHintPublic');
+    : prefs.source === 'node' ? t(nodeTyped() ? 'srcHintNodeTyped' : 'srcHintNode', { url: nodeTyped() ? nodeUrl() : config.nodeUrl || '' }) : t('srcHintPublic');
   $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
 }
 
@@ -573,6 +585,13 @@ function wire() {
   $('elPort').value = (!fixed && prefs.elPort) || def[3] || '';
   ['elHost', 'elPort', 'elProto'].forEach((id) => $(id).addEventListener('change', () => {
     prefs[id] = $(id).value.trim(); savePrefs();
+  }));
+  const nd = (config.nodeUrl || '').match(/^(https?):\/\/([^/]+?)(?::(\d+))?\/?$/) || [];
+  $('nodeProto').value = prefs.nodeProto || nd[1] || 'http';
+  $('nodeHost').value = prefs.nodeHost || (nd[2] || '').replace(/^\[|\]$/g, '');
+  $('nodePort').value = prefs.nodePort || nd[3] || (nd[1] === 'https' ? '443' : nd[1] ? '80' : '');
+  ['nodeHost', 'nodePort', 'nodeProto'].forEach((id) => $(id).addEventListener('change', () => {
+    prefs[id] = $(id).value.trim(); savePrefs(); syncSourceUi();
   }));
   $('elPrices').addEventListener('change', () => { prefs.elPrices = $('elPrices').value; savePrefs(); syncSourceUi(); });
   $('currency').value = prefs.currency;

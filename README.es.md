@@ -10,7 +10,7 @@ Pegas un descriptor o una xpub, también de multifirma, y Orange Dots dibuja el 
 
 ## Dos formas de usarlo
 
-- **Escritorio:** se conecta a **mempool.space**, sin necesidad de nodo, a **la mempool de tu nodo** o a **tu Fulcrum o Electrs** (con host y puerto; en Umbrel, Fulcrum usa el 50002 y Electrs el 50001), según lo que elijas en la página. Con Fulcrum o Electrs, los precios y los enlaces siguen saliendo de una mempool, pero esas consultas no llevan ninguna dirección. Con mempool.space, ese servicio ve las direcciones que consultas y tu IP, y la página te avisa de ello.
+- **Escritorio:** se conecta a **mempool.space**, sin necesidad de nodo, a **la mempool de tu nodo** o a **tu Fulcrum o Electrs** (con host y puerto; en Umbrel, Fulcrum usa el 50002 y Electrs el 50001), según lo que elijas en la página. Con Fulcrum o Electrs, los precios y los enlaces siguen saliendo de una mempool, pero esas consultas no llevan ninguna dirección. La IP y el puerto de tu mempool y de tu Fulcrum se escriben en la página, así que funciona fuera de casa por VPN (por ejemplo, con la IP 100.x de Tailscale de tu Umbrel). Con mempool.space, ese servicio ve las direcciones que consultas y tu IP, y la página te avisa de ello.
 - **Umbrel:** solo a través de **tu nodo**, con la app Mempool. Nada sale de tu red.
 
 ## Arranque rápido (escritorio: Windows, macOS y Linux)
@@ -26,7 +26,7 @@ Abre <http://127.0.0.1:8735>, elige «mempool.space» o «Mi nodo», pega el des
 - **Sparrow:** Settings → Export → Output Descriptor.
 - **Specter:** Settings → Export.
 
-Si tu nodo no está en `umbrel.local:3006`, ejecuta `python3 server.py --node http://IP-DE-TU-NODO:3006`.
+Si tu nodo no está en `umbrel.local:3006`, escribe su IP y su puerto en la página (también la IP de Tailscale) o arranca con `python3 server.py --node http://IP-DE-TU-NODO:3006`.
 
 ## Practicar en testnet
 
