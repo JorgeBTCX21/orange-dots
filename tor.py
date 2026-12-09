@@ -51,6 +51,8 @@ def find_proxy(configured=None):
     """(host, port) of a working Tor SOCKS proxy, or None."""
     if configured:
         host, _, port = configured.rpartition(":")
+        if not port.isdigit():  # e.g. ":" when Umbrel's Tor variables are empty
+            return None
         candidates = [(host or "127.0.0.1", int(port))]
     else:
         candidates = [("127.0.0.1", p) for p in PORTS]

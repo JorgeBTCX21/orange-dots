@@ -4,6 +4,7 @@ Run: python -m unittest discover -s tests
 """
 import hashlib
 import json
+import atexit
 import os
 import socketserver
 import sys
@@ -17,6 +18,8 @@ sys.path.insert(0, ROOT)
 import electrum  # noqa: E402
 import server  # noqa: E402
 from test_privacy import Upstream, serve  # noqa: E402
+
+atexit.register(electrum.close_idle)  # kept connections to the fake server
 
 ADDR = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
 FROM = "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2"

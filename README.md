@@ -40,6 +40,7 @@ Full details, with every network request per mode: [PRIVACY.md](PRIVACY.md).
 - The bundled server forwards only an allow-list of read-only endpoints (address history and prices) to the configured sources. It is not an open proxy, it binds to `127.0.0.1` by default, and it only answers pages opened as `localhost` / `127.0.0.1` (no DNS rebinding).
 - A strict Content-Security-Policy only lets the page talk to its own server. No analytics, no telemetry, no outside fonts.
 - The JS libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are bundled into the executables and the Docker image. Running from source without `node build.mjs`, the libraries come from jsDelivr with pinned versions. Either way they never receive addresses.
+- Optional password to open the app (**Password** at the bottom of the page, or `APP_PASSWORD`): only a salted hash is stored, and nothing but the login page is served without a session.
 - `python -m unittest discover -s tests` checks all of this; CI runs it on every push.
 
 ## Desktop (Windows, macOS, Linux)
@@ -91,9 +92,11 @@ NODE_URL=http://192.168.1.50:3006 docker compose up -d
 | `PUBLIC_URL` | `https://mempool.space` | Public Mempool instance |
 | `ELECTRUM_URL` | `tcp://umbrel.local:50001` | Default Electrum server (`tcp://host:port` or `ssl://host:port`); the page can change it |
 | `ELECTRUM_FIXED` | `false` | `true` pins `ELECTRUM_URL`: the page cannot point the server anywhere else |
-| `TOR` | `auto` (`false` in Docker) | `auto` offers *Connection: Tor* for mempool.space; `false` hides it |
+| `TOR` | `auto` (`false` in Docker) | `auto` offers *Connection: Tor* for mempool.space; `always` sends every mempool.space request through Tor (Umbrel); `false` hides it |
 | `TOR_PROXY` | finds `9150` or `9050` | Tor SOCKS proxy, `host:port`; when set, the page cannot change it |
 | `ALLOWED_HOSTS` | local names (`*` in the image) | Extra host names the server answers to, comma-separated; `*` = any |
+| `APP_PASSWORD` | none | Password to open the app; the page cannot change it. Without it, a password can be set from the page |
+| `AUTH_FILE` | your settings folder (`/data/auth.json` in the image) | Where a password set in the page is kept, as a salted hash |
 | `TESTNETS` | `true` | Enable testnet4, signet and testnet3 (always via mempool.space) |
 | `HOST` / `PORT` | `127.0.0.1` / `8735` | Bind address and port (`0.0.0.0` in Docker) |
 
@@ -101,7 +104,7 @@ NODE_URL=http://192.168.1.50:3006 docker compose up -d
 
 Install it from the community app store [JorgeBTCX21/orange-dots-umbrel-app-store](https://github.com/JorgeBTCX21/orange-dots-umbrel-app-store): in umbrelOS, open *App Store → ⋯ → Community App Stores*, paste that URL and install **Orange Dots**. It needs the Mempool app.
 
-On Umbrel the app runs with `SOURCES=node`, reaching the Mempool app through `$APP_MEMPOOL_IP:$APP_MEMPOOL_PORT`. The public source is disabled, so addresses never leave your node. Test networks still use mempool.space (worthless coins); the store's compose sets `TESTNETS`, change it to `"false"` to turn them off.
+On Umbrel the app runs with `SOURCES=node,electrum`: addresses are looked up on your Electrs or Fulcrum app (`$APP_ELECTRS_NODE_IP:$APP_ELECTRS_NODE_PORT`, which Fulcrum also sets) when one is installed, and prices come from the Mempool app (`$APP_MEMPOOL_IP:$APP_MEMPOOL_PORT`). Both are pinned. The public source is disabled, so addresses never leave your node. Test networks use mempool.space (worthless coins) always through Umbrel's Tor (`TOR=always`); change `TESTNETS` to `"false"` in the store's compose to turn them off. The container runs read-only, without Linux capabilities and with `no-new-privileges`. You can add an app password on top of Umbrel's login (kept as a hash in the app's data folder).
 
 ## Practice on testnet
 

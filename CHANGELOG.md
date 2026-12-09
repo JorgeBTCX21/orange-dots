@@ -15,6 +15,9 @@
 - **Cancel** a search in progress; the previous results stay usable.
 - **Long histories:** the table shows 50 moves at a time (*Show more*) and its header stays visible while scrolling.
 - **Ctrl + Enter** (Cmd + Enter) analyzes from the descriptor field.
+- **Password to open the app** (optional): set it at the bottom of the page or with `APP_PASSWORD`. Only a salted PBKDF2 hash is kept; without a session only the login page is served; wrong guesses are slowed down and locked out.
+- **Faster Electrum scans:** one kept connection per server instead of one per address (about twice as fast over Tailscale). Through Tor each address still gets its own connection and circuit.
+- **Umbrel:** addresses from your Electrs or Fulcrum when installed; test networks always through Umbrel's Tor (`TOR=always`, never directly); hardened container (read-only, no capabilities, `no-new-privileges`).
 - Accessibility: toggle buttons announce their state (`aria-pressed`); animations and smooth scrolling respect *reduce motion*.
 - Price hint and PRIVACY.md now say that, with mempool.space for prices, each transaction's block time is sent.
 - Executables and Docker image carry signed build provenance (`gh attestation verify`).

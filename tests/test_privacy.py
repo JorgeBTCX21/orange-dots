@@ -39,6 +39,7 @@ class Upstream(http.server.BaseHTTPRequestHandler):
 def serve(handler, label=None):
     srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), handler)
     srv.label = label
+    srv.daemon_threads = True
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 

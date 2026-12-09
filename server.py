@@ -20,11 +20,18 @@ Configuration (flags or environment variables):
   --node-explorer   / NODE_EXPLORER_URL  base URL for tx links on your node ("auto" = same host, port 3006)
   --public          / PUBLIC_URL         public mempool                                default https://mempool.space
   --electrum        / ELECTRUM_URL       Electrum server, tcp://host:port or ssl://...  default tcp://umbrel.local:50001
+                                         (an incomplete URL such as "tcp://:" turns the source off: on
+                                         Umbrel, when neither Fulcrum nor Electrs is installed)
   --electrum-fixed  / ELECTRUM_FIXED     "true": the page cannot change the server      default false
   --testnets        / TESTNETS           "true" or "false"                             default true
-  --tor             / TOR                "auto" (offer it in the page), "false"          default auto
+  --tor             / TOR                "auto" (offer it in the page), "always", "false" default auto
+                                         "always": every request to mempool.space (public source and
+                                         test networks) goes through Tor, never directly (Umbrel)
   --tor-proxy       / TOR_PROXY          Tor SOCKS proxy, host:port                     default: finds 9150 or 9050
   --allowed-hosts   / ALLOWED_HOSTS      extra Host names accepted ("*" = any)           default: only local names
+  --password        / APP_PASSWORD       password to open the app (fixed: the page cannot change it)
+  --auth-file       / AUTH_FILE          where a password set in the page is kept (as a hash)
+                                         default: your settings folder (Docker: /data/auth.json)
   --host            / HOST               bind address                                  default 127.0.0.1
   --port            / PORT               port                                          default 8735
 """
@@ -40,6 +47,7 @@ import urllib.error
 import urllib.request
 import webbrowser
 
+import auth
 import electrum
 import tor
 
@@ -74,6 +82,8 @@ CSP = "; ".join([
 
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+# Files the login page needs before you are logged in. Nothing here reveals your setup.
+LOGIN_FILES = {"/login.html", "/login.js", "/styles.css", "/theme.js", "/icon.svg", "/vendor/fonts.css"}
 TEST_ONION_PATHS = {"testnet4": "/testnet4", "signet": "/signet", "testnet": "/testnet"}
 
 
@@ -86,12 +96,14 @@ def host_name(header):
 
 
 def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editable=False,
-                 allowed_hosts=None, tor_cfg=None):
+                 allowed_hosts=None, tor_cfg=None, gate=None):
     """bases: source -> mempool base URL. Only these sources are reachable.
     electrum_cfg: {"url": default server, "fixed": bool} when the Electrum source is enabled.
     node_editable: the page may point the "node" source at another mempool (desktop).
     allowed_hosts: Host names accepted besides the local ones; {"*"} accepts any.
-    tor_cfg: {"proxy": "host:port" or None} when the page may send requests through Tor."""
+    tor_cfg: {"proxy": "host:port" or None, "always": bool} when requests may go through Tor;
+             "always" sends every mempool.space request through it, whatever the page asks.
+    gate: an auth.Auth; when it holds a password, everything but the login page needs a session."""
     hosts = LOCAL_HOSTS | {h.lower() for h in (allowed_hosts or ())}
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -112,6 +124,18 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             # ALLOWED_HOSTS) are served.
             if "*" not in hosts and host_name(self.headers.get("Host")) not in hosts:
                 return self.reply(421, b"Unknown host", "text/plain")
+            path = urllib.parse.urlsplit(self.path).path
+            logged_in = self.logged_in()
+            if not logged_in and path not in LOGIN_FILES and not path.startswith("/vendor/fonts/"):
+                if path.startswith(("/api/", "/auth/")) or path in ("/config.json", "/tor-status"):
+                    return self.reply(401, b"Login required", "text/plain")
+                return self.redirect("/login.html")
+            if path == "/login.html" and logged_in:
+                return self.redirect("/")
+            if path == "/auth/status":
+                if self.headers.get("X-Orange-Dots") != "1":
+                    return self.reply(403, b"Missing header", "text/plain")
+                return self.json(200, self.auth_status())
             if self.path == "/config.json":
                 return self.reply(200, json.dumps(client_config).encode(), "application/json")
             if self.path.startswith("/api/") or self.path == "/tor-status":
@@ -138,7 +162,7 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                     if not NODE_URL.match(typed):
                         return self.reply(400, b"Your mempool must look like http://host:port", "text/plain")
                     base = typed.rstrip("/")
-                via_tor = self.headers.get("X-Tor") == "1" and tor_cfg is not None
+                via_tor = tor_cfg is not None and (tor_cfg.get("always") or self.headers.get("X-Tor") == "1")
                 if via_tor and m["src"] in TEST_ONION_PATHS and base.startswith("https://mempool.space"):
                     base = tor.MEMPOOL_ONION + TEST_ONION_PATHS[m["src"]]
                 elif via_tor and m["src"] == "public" and base == "https://mempool.space":
@@ -207,6 +231,82 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                 return self.reply(502, msg.encode(), "text/plain; charset=utf-8")
             return self.reply(200, body, "application/json")
 
+        # ----- password -----
+        def client(self):
+            return self.client_address[0]
+
+        def logged_in(self):
+            return gate is None or not gate.enabled() or gate.valid(auth.token_from(self.headers.get("Cookie")))
+
+        def auth_status(self):
+            return {"enabled": bool(gate and gate.enabled()), "canChange": bool(gate and gate.can_change()),
+                    "fixed": bool(gate and gate.fixed), "minLength": auth.MIN_LENGTH}
+
+        def redirect(self, where):
+            self.send_response(302)
+            self.send_header("Location", where)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
+        def json(self, code, obj, cookie=None):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            if "*" not in hosts and host_name(self.headers.get("Host")) not in hosts:
+                return self.reply(421, b"Unknown host", "text/plain")
+            # The custom header keeps other websites from posting here (no CORS preflight is
+            # ever granted), so a page you visit cannot log you in or change the password.
+            if self.headers.get("X-Orange-Dots") != "1":
+                return self.reply(403, b"Missing header", "text/plain")
+            if gate is None:
+                return self.reply(404, b"Not found", "text/plain")
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+                if size > 4096:
+                    raise ValueError
+                data = json.loads(self.rfile.read(size) or b"{}")
+                if not isinstance(data, dict):
+                    raise ValueError
+            except ValueError:
+                return self.reply(400, b"Bad request", "text/plain")
+            token = auth.token_from(self.headers.get("Cookie"))
+            try:
+                if self.path == "/auth/login":
+                    if not gate.enabled():
+                        return self.json(200, {"ok": True})
+                    if gate.check(str(data.get("password", "")), self.client()):
+                        return self.json(200, {"ok": True}, auth.cookie(gate.new_session()))
+                    return self.json(401, {"ok": False, "error": "wrong"})
+                if self.path == "/auth/logout":
+                    gate.drop(token)
+                    return self.json(200, {"ok": True}, auth.cookie("", 0))
+                if self.path == "/auth/password":
+                    if not self.logged_in():
+                        return self.json(401, {"ok": False, "error": "login"})
+                    # Changing or removing a password asks for the current one again.
+                    if gate.enabled() and not gate.check(str(data.get("current", "")), self.client()):
+                        return self.json(401, {"ok": False, "error": "wrong"})
+                    gate.set_password(str(data.get("new", "")))
+                    cookie = auth.cookie(gate.new_session()) if gate.enabled() else auth.cookie("", 0)
+                    return self.json(200, {"ok": True, **self.auth_status()}, cookie)
+            except auth.AuthError as e:
+                msg = str(e)
+                if msg.startswith("locked:"):
+                    return self.json(429, {"ok": False, "error": "locked", "wait": int(msg.split(":")[1])})
+                return self.json(400, {"ok": False, "error": msg})
+            except OSError as e:  # settings folder not writable
+                return self.json(500, {"ok": False, "error": "write", "detail": str(e)})
+            return self.reply(404, b"Not found", "text/plain")
+
         def reply(self, code, body, ctype):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -253,6 +353,8 @@ def main():
     p.add_argument("--tor", default=env("TOR", "auto"))
     p.add_argument("--tor-proxy", default=env("TOR_PROXY"))
     p.add_argument("--allowed-hosts", default=env("ALLOWED_HOSTS", ""))
+    p.add_argument("--password", default=env("APP_PASSWORD"))
+    p.add_argument("--auth-file", default=env("AUTH_FILE") or auth.default_file())
     p.add_argument("--host", default=env("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("PORT", "8735")))
     p.add_argument("--no-browser", action="store_true")
@@ -261,6 +363,12 @@ def main():
     sources = [s.strip() for s in a.sources.split(",") if s.strip() in ("public", "node", "electrum")]
     if not any(s in sources for s in ("public", "node")):
         p.error("--sources must contain 'public' and/or 'node' (prices always come from a mempool)")
+    if "electrum" in sources and a.electrum and not electrum.URL.match(a.electrum):
+        if re.fullmatch(r"(tcp|ssl)://:?\d*", a.electrum):  # empty host: no Electrum server on this machine
+            print("  electrum: no server configured, source turned off")
+            sources.remove("electrum")
+        else:
+            p.error("--electrum must look like tcp://host:port or ssl://host:port")
     default = a.default_source if a.default_source in sources else sources[0]
     public = a.public.rstrip("/")
 
@@ -279,12 +387,12 @@ def main():
     node_fixed = a.node_fixed.lower() in ("1", "true", "yes", "on")
     electrum_cfg = None
     if "electrum" in sources:
-        if a.electrum and not electrum.URL.match(a.electrum):
-            p.error("--electrum must look like tcp://host:port or ssl://host:port")
         electrum_cfg = {"url": a.electrum, "fixed": a.electrum_fixed.lower() in ("1", "true", "yes", "on")}
 
-    tor_cfg = None if a.tor.lower() in ("0", "false", "no", "off") else {"proxy": a.tor_proxy}
+    tor_mode = a.tor.lower()
+    tor_cfg = None if tor_mode in ("0", "false", "no", "off") else {"proxy": a.tor_proxy, "always": tor_mode == "always"}
     allowed = {h.strip() for h in a.allowed_hosts.split(",") if h.strip()}
+    gate = auth.Auth(a.auth_file, a.password)
 
     client_config = {
         "sources": sources,
@@ -296,14 +404,17 @@ def main():
         "publicUrl": public if "public" in sources else None,
         "electrum": electrum_cfg,
         "tor": tor_cfg is not None,
+        "torAlways": bool(tor_cfg and tor_cfg["always"]),
     }
 
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
-    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(bases, explorers, client_config, electrum_cfg, not node_fixed, allowed, tor_cfg)) as srv:
+    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(bases, explorers, client_config, electrum_cfg, not node_fixed, allowed, tor_cfg, gate)) as srv:
         url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}/"
         print(f"Orange Dots on {url}")
         print(f"  sources: {', '.join(sources)} (default {default})")
+        if gate.enabled():
+            print("  password: required" + (" (APP_PASSWORD)" if gate.fixed else ""))
         if "node" in sources:
             print(f"  node:    {a.node}")
         if electrum_cfg:

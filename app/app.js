@@ -25,7 +25,7 @@ const isTest = (net) => net !== 'main';
 const routeFor = (net, source) => `/api/${isTest(net) ? net : source}`;
 // Routes served by mempool.space (the public source and the test networks).
 const isPublicRoute = (base) => base === '/api/public' || config.testnets.some((n) => base === `/api/${n}`);
-const torOn = () => !!(config.tor && prefs.tor);
+const torOn = () => !!(config.torAlways || (config.tor && prefs.tor));
 // An Electrum server has no prices: with it, prices and transaction links come from a mempool.
 function electrumPrices() {
   if (config.sources.includes(prefs.elPrices) && prefs.elPrices !== 'electrum') return prefs.elPrices;
@@ -62,11 +62,12 @@ async function getJSON(base, path) {
     let r;
     const headers = { 'X-Orange-Dots': '1' };
     if (base === '/api/node' && nodeTyped()) headers['X-Node-Url'] = nodeUrl();
-    if (torOn() && isPublicRoute(base)) {
+    if (torOn() && isPublicRoute(base) && !config.torAlways) {
       headers['X-Tor'] = '1';
       if (prefs.torPort) headers['X-Tor-Port'] = String(prefs.torPort);
     }
     try { r = await fetch(base + path, { headers, signal: abort?.signal }); } catch { throw new Error(t(cancelled() ? 'cancelled' : 'errNetwork')); }
+    if (r.status === 401) { location.href = '/login.html'; throw new Error(t('errLogin')); } // session expired
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1))); continue; }
     if (!r.ok) {
       const msg = (await r.text()).slice(0, 160);
@@ -620,6 +621,7 @@ function setNetwork(net) {
   $('netBadge').textContent = net;
   syncSourceUi();
   syncAdvanced();
+  if (test) checkTor();
 }
 
 function setSource(src) {
@@ -650,11 +652,11 @@ function syncSourceUi() {
   const publicNow = prefs.source === 'public' || isTest(prefs.network);
   $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
   $('publicWarn').textContent = t(torOn() ? 'publicWarnTor' : 'publicWarn');
-  $('torBox').hidden = !(config.tor && publicNow);
+  $('torBox').hidden = !(config.tor && publicNow) || !!config.torAlways;
   document.querySelectorAll('[data-conn]').forEach((b) => setOn(b, (b.dataset.conn === 'tor') === torOn()));
   $('torPortBox').hidden = !torOn();
   $('torPort').value = prefs.torPort || '';
-  $('torHint').hidden = $('torBox').hidden || !torOn();
+  $('torHint').hidden = !(config.tor && publicNow && torOn());
 }
 
 // Theme: auto (follows the system) → light → dark. The chart re-reads its colours on render.
@@ -682,6 +684,7 @@ function applyLang() {
   $('btnAnalyze').title = `${t('analyze')} (${t('analyzeHint')})`;
   $('btnAnalyze').setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
   $('desc').setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
+  syncAuthUi();
   syncSourceUi();
   render();
 }
@@ -756,8 +759,58 @@ async function checkTor() {
     const headers = { 'X-Orange-Dots': '1' };
     if (prefs.torPort) headers['X-Tor-Port'] = String(prefs.torPort);
     const r = await (await fetch('/tor-status', { headers })).json();
-    $('torHint').textContent = r.ok ? t('torOk', { proxy: r.proxy }) : t('torMissing');
-  } catch { $('torHint').textContent = t('torMissing'); }
+    $('torHint').textContent = r.ok ? t('torOk', { proxy: r.proxy }) : t(config.torAlways ? 'torMissingAlways' : 'torMissing');
+  } catch { $('torHint').textContent = t(config.torAlways ? 'torMissingAlways' : 'torMissing'); }
+}
+
+// ---------- Password ----------
+let authInfo = { enabled: false, canChange: false, fixed: false, minLength: 8 };
+const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Orange-Dots': '1' }, body: JSON.stringify(body || {}) });
+
+async function loadAuth() {
+  try {
+    const r = await fetch('/auth/status', { headers: { 'X-Orange-Dots': '1' } });
+    if (r.ok) authInfo = await r.json();
+  } catch {}
+  syncAuthUi();
+}
+
+function syncAuthUi() {
+  $('logoutWrap').hidden = !authInfo.enabled;
+  $('btnPassword').hidden = !authInfo.canChange && !authInfo.enabled;
+  $('pwState').textContent = authInfo.fixed ? t('pwFixed') : t(authInfo.enabled ? 'pwOn' : 'pwOff', { n: authInfo.minLength });
+  $('pwFields').hidden = $('pwSave').hidden = !authInfo.canChange;
+  $('pwCurrentBox').hidden = !authInfo.enabled;
+  $('pwRemove').hidden = !(authInfo.canChange && authInfo.enabled);
+}
+
+function pwMsg(text, error) { $('pwMsg').textContent = text; $('pwMsg').className = error ? 'error' : ''; }
+
+async function savePassword(remove) {
+  const next = remove ? '' : $('pwNew').value;
+  if (!remove && next.length < authInfo.minLength) return pwMsg(t('pwShort', { n: authInfo.minLength }), true);
+  if (!remove && next !== $('pwRepeat').value) return pwMsg(t('pwMismatch'), true);
+  if (remove && !confirm(t('pwRemoveConfirm'))) return;
+  pwMsg(t('pwSaving'));
+  try {
+    const r = await post('/auth/password', { current: $('pwCurrent').value, new: next });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      return pwMsg(body.error === 'locked' ? t('pwLocked', { s: body.wait }) : body.error === 'wrong' ? t('pwWrong') : body.error === 'write' ? t('pwWrite') : body.error || r.status, true);
+    }
+    authInfo = Object.assign(authInfo, body);
+    ['pwCurrent', 'pwNew', 'pwRepeat'].forEach((id) => { $(id).value = ''; });
+    syncAuthUi();
+    pwMsg(t(authInfo.enabled ? 'pwSaved' : 'pwRemoved'));
+  } catch { pwMsg(t('errNetwork'), true); }
+}
+
+function wireAuth() {
+  $('btnPassword').addEventListener('click', () => { pwMsg(''); syncAuthUi(); $('pwDialog').showModal(); });
+  $('pwClose').addEventListener('click', () => $('pwDialog').close());
+  $('pwSave').addEventListener('click', () => savePassword(false));
+  $('pwRemove').addEventListener('click', () => savePassword(true));
+  $('btnLogout').addEventListener('click', async () => { try { await post('/auth/logout'); } catch {} location.href = '/login.html'; });
 }
 
 async function init() {
@@ -767,6 +820,8 @@ async function init() {
   } catch {}
   document.querySelectorAll('#network option').forEach((o) => { o.hidden = o.value !== 'main' && !config.testnets.includes(o.value); });
   wire();
+  wireAuth();
+  loadAuth();
   setSource(prefs.source || config.defaultSource);
   setNetwork(prefs.network);
   applyLang();

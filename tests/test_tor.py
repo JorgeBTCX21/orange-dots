@@ -30,6 +30,8 @@ class FakeSocks(socketserver.BaseRequestHandler):
         s.recv(3)
         s.sendall(b"\x05\x02")
         head = s.recv(2)
+        if len(head) < 2:  # only a "is Tor there?" probe
+            return
         user = s.recv(head[1]).decode()
         plen = s.recv(1)[0]
         s.recv(plen)
@@ -126,6 +128,44 @@ class ThroughTor(unittest.TestCase):
         code, _, _ = get(f"{self.url}/api/public/v1/prices", self.hdr("99999"))
         self.assertEqual(code, 502)
         self.assertEqual(FakeSocks.seen, [])
+
+
+class AlwaysTor(unittest.TestCase):
+    """TOR=always (Umbrel): test networks go through Tor without the page asking."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mempool, url = serve(Upstream, "mempool")
+        FakeSocks.target = ("127.0.0.1", int(url.rsplit(":", 1)[1]))
+        cls.socks = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeSocks)
+        cls.socks.daemon_threads = True
+        threading.Thread(target=cls.socks.serve_forever, daemon=True).start()
+        bases = {"node": url, "testnet4": "https://mempool.space/testnet4"}
+        cfg = {"sources": ["node"], "defaultSource": "node", "testnets": ["testnet4"], "explorers": {}}
+        proxy = f"127.0.0.1:{cls.socks.server_address[1]}"
+        cls.app, cls.url = serve(server.make_handler(bases, {}, cfg, tor_cfg={"proxy": proxy, "always": True}))
+        cls.dead, cls.dead_url = serve(server.make_handler(
+            bases, {}, cfg, tor_cfg={"proxy": f"127.0.0.1:{free_port()}", "always": True}))
+
+    def setUp(self):
+        Upstream.hits.clear()
+        FakeSocks.seen.clear()
+
+    def test_testnet_through_tor_without_asking(self):
+        code, _, _ = get(f"{self.url}/api/testnet4/address/{ADDR}/txs")
+        self.assertEqual(code, 200)
+        self.assertEqual([(h, p) for _, h, p in FakeSocks.seen], [(tor.MEMPOOL_ONION.split("//")[1], 80)])
+        self.assertEqual(Upstream.hits, [("mempool", f"/testnet4/api/address/{ADDR}/txs")])
+
+    def test_node_stays_direct(self):
+        code, _, _ = get(f"{self.url}/api/node/address/{ADDR}/txs")
+        self.assertEqual(code, 200)
+        self.assertEqual(FakeSocks.seen, [])
+
+    def test_no_direct_fallback(self):
+        code, _, body = get(f"{self.dead_url}/api/testnet4/address/{ADDR}/txs")
+        self.assertEqual(code, 502)
+        self.assertEqual(Upstream.hits, [])
 
 
 if __name__ == "__main__":

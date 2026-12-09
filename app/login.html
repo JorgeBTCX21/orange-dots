@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orange Dots</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script src="theme.js"></script>
+<link rel="stylesheet" href="vendor/fonts.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="loginpage">
+<main class="login">
+  <div class="brand loginbrand"><img src="icon.svg" alt="" width="40" height="40"><span>Orange Dots</span></div>
+  <form id="loginForm" class="card" autocomplete="on">
+    <label for="password" id="lblPassword">Contraseña</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    <div class="actions">
+      <button id="btnLogin" class="primary" type="submit">Entrar</button>
+      <span id="loginStatus" role="status"></span>
+    </div>
+  </form>
+  <p class="hint" id="loginHint">Solo lectura: nunca pide claves privadas.</p>
+</main>
+<script src="login.js"></script>
+</body>
+</html>

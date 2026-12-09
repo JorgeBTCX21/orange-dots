@@ -14,6 +14,7 @@ import re
 import socket
 import ssl
 import threading
+import time
 from collections import OrderedDict
 
 URL = re.compile(r"^(tcp|ssl)://([A-Za-z0-9.\-]{1,253}|\[[0-9A-Fa-f:]{2,45}\]):(\d{1,5})$")
@@ -280,16 +281,75 @@ def _load_times(c, heights):
         TIMES.put(h, int.from_bytes(bytes.fromhex(hdr)[68:72], "little"))
 
 
+# Idle connections kept open per server, so a wallet scan does not open (and handshake)
+# one connection per address. Not used through Tor, where each address gets its own
+# connection and circuit on purpose.
+_IDLE = {}
+_IDLE_LOCK = threading.Lock()
+IDLE_MAX = 4        # per server: the page sends at most 4 addresses at a time
+IDLE_SECONDS = 60   # servers may drop quiet connections; older ones are not reused
+
+
+def _acquire(url):
+    """(client, reused) for url: an idle connection if a recent one is open, else a new one."""
+    now = time.monotonic()
+    with _IDLE_LOCK:
+        pool = _IDLE.get(url, [])
+        while pool:
+            c, since = pool.pop()
+            if now - since < IDLE_SECONDS:
+                return c, True
+            c.close()
+    return Client(url), False
+
+
+def _release(url, c):
+    with _IDLE_LOCK:
+        pool = _IDLE.setdefault(url, [])
+        if len(pool) < IDLE_MAX:
+            pool.append((c, time.monotonic()))
+            return
+    c.close()
+
+
+def close_idle():
+    """Close every kept connection (tests, shutdown)."""
+    with _IDLE_LOCK:
+        pools = list(_IDLE.values())
+        _IDLE.clear()
+    for pool in pools:
+        for c, _ in pool:
+            c.close()
+
+
+def _history(c, scripthash):
+    hist = c.call("blockchain.scripthash.get_history", [scripthash]) or []
+    txids = [h["tx_hash"] for h in hist]
+    _load_txs(c, txids)
+    _load_txs(c, [p for t in txids for p, _ in TXS.get(t)["vin"] if p])
+    _load_times(c, [h["height"] for h in hist if h["height"] > 0])
+    return hist
+
+
 def address_txs(url, addr, connect=None):
     """Transactions of a mainnet address, in the mempool/Esplora format the app reads."""
     spk = address_to_script(addr)
     scripthash = hashlib.sha256(spk).digest()[::-1].hex()
-    with Client(url, connect=connect) as c:
-        hist = c.call("blockchain.scripthash.get_history", [scripthash]) or []
-        txids = [h["tx_hash"] for h in hist]
-        _load_txs(c, txids)
-        _load_txs(c, [p for t in txids for p, _ in TXS.get(t)["vin"] if p])
-        _load_times(c, [h["height"] for h in hist if h["height"] > 0])
+    if connect:  # through Tor: a fresh connection (and circuit) for this address
+        with Client(url, connect=connect) as c:
+            hist = _history(c, scripthash)
+    else:
+        for attempt in (1, 2):
+            c, reused = _acquire(url)
+            try:
+                hist = _history(c, scripthash)
+            except (OSError, ElectrumError, ValueError):
+                c.close()
+                if reused and attempt == 1:
+                    continue  # the kept connection had gone stale: retry once on a new one
+                raise
+            _release(url, c)
+            break
     out = []
     for h in hist:
         tx = TXS.get(h["tx_hash"])

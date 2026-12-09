@@ -119,6 +119,16 @@ td a { color: var(--blue); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tag.in { color: var(--orange); } }
 
 footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 28px; }
+.loginpage .login { max-width: 380px; margin: 14vh auto 0; padding: 0 16px; }
+.loginbrand { justify-content: center; font-size: 24px; margin-bottom: 18px; }
+.loginpage .hint { text-align: center; }
+.dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 16px; padding: 20px; width: min(420px, calc(100vw - 32px)); }
+.dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.dialog h2 { margin: 0 0 6px; font-size: 18px; }
+.dialog label { display: block; margin-top: 10px; }
+.dialog input { width: 100%; box-sizing: border-box; }
+#pwMsg { min-height: 1.2em; font-size: 14px; }
+#pwMsg.error { color: var(--red, #e5484d); }
 .linkbtn { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 .connbox { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 14px; }
 .connbox label { margin: 0; display: inline; }

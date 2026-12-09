@@ -13,8 +13,8 @@ The page only talks to its own local server (`127.0.0.1:8735`, or the app on you
 | Desktop, **My node** | Your Mempool instance (typed in the page, or `NODE_URL`) | Your Mempool instance | Nobody but you |
 | Desktop, **Fulcrum / Electrs** | Your Electrum server (host and port typed in the page, or `ELECTRUM_URL`) | The mempool chosen next to it: your node's or mempool.space. Never an address, but the block time of each of your transactions (to price it). If that mempool is mempool.space, those timestamps could help it guess which transactions are yours; with your node's mempool nothing leaves your network. | Nobody but you |
 | Desktop, **mempool.space** (your choice, with a warning on screen) | `https://mempool.space` | `https://mempool.space` | mempool.space: addresses and your IP. Never the xpub. |
-| Umbrel (`SOURCES=node`) | The Mempool app on your Umbrel | The Mempool app on your Umbrel | Nobody but you. The public source is disabled on the server. |
-| Testnet4 / Signet / Testnet3 (any mode) | `https://mempool.space/testnet4` (etc.) | Not requested (test coins have no price) | mempool.space: test addresses, worthless coins. Turn off with `TESTNETS=false`. |
+| Umbrel (`SOURCES=node,electrum`) | Your Electrs or Fulcrum app (or the Mempool app if neither is installed) | The Mempool app on your Umbrel | Nobody but you. The public source is disabled on the server. |
+| Testnet4 / Signet / Testnet3 (any mode) | `https://mempool.space/testnet4` (etc.) | Not requested (test coins have no price) | mempool.space: test addresses, worthless coins. On Umbrel always through Umbrel's Tor (`TOR=always`): your home IP is never shown, and nothing is sent if Tor is down. Turn off with `TESTNETS=false`. |
 
 Allowed requests (anything else gets `403`):
 
@@ -51,6 +51,16 @@ The descriptor field is never saved. Reloading the page empties it. **Erase ever
 The JavaScript libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are bundled at build time (`node build.mjs`) into the desktop executables and the Docker image.
 
 If you run from source **without** building, the page loads the three libraries from jsDelivr with pinned versions. jsDelivr then sees your IP, but it never receives addresses or keys. Only in that case does the policy allow `cdn.jsdelivr.net`, and only for scripts.
+
+## Password
+
+Optional, to keep other people who use the same computer or network from opening the app: **Password** at the bottom of the page (or `APP_PASSWORD` when the server starts, which the page cannot change).
+
+- The password itself is never stored: only a PBKDF2-SHA256 hash (600,000 rounds, random salt) in `auth.json`, in your settings folder (`%APPDATA%\OrangeDots` on Windows, `~/Library/Application Support/OrangeDots` on macOS, `~/.config/orange-dots` on Linux) or in `/data` in Docker and on Umbrel.
+- With a password set, the server serves only the login page until you log in: the app, its configuration (your node's address) and every data request answer `401`.
+- The session is an `HttpOnly`, `SameSite=Strict` cookie with a random token, valid for 12 hours or until the server restarts. Changing or removing the password asks for the current one and logs every other session out.
+- Wrong passwords wait one second each; after 5 in a row from one address, that address waits 60 seconds.
+- Over plain HTTP on your network (e.g. Umbrel on `umbrel.local`) the password travels unencrypted inside your LAN or Tailscale tunnel (Tailscale encrypts it).
 
 ## Checking the downloads
 

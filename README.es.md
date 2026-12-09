@@ -28,6 +28,10 @@ Abre <http://127.0.0.1:8735>, elige «mempool.space» o «Mi nodo», pega el des
 
 Si tu nodo no está en `umbrel.local:3006`, escribe su IP y su puerto en la página (también la IP de Tailscale) o arranca con `python3 server.py --node http://IP-DE-TU-NODO:3006`.
 
+## Contraseña
+
+Al pie de la página, **Contraseña** permite pedir una contraseña al abrir la app. Solo se guarda un hash con sal (nunca la contraseña), y sin sesión el servidor solo enseña la página de entrada. En Docker y Umbrel también se puede fijar con `APP_PASSWORD`.
+
 ## Practicar en testnet
 
 En Sparrow, crea una wallet en Testnet4 o Signet (también multifirma), pide monedas a un faucet, haz algunas transacciones y pega el descriptor. Con una `tpub`/`vpub` la red cambia sola.
