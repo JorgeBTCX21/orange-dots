@@ -13,32 +13,47 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
-const prefs = Object.assign({ lang: guessLang(), network: 'main', source: null, currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
+const prefs = Object.assign({ lang: guessLang(), network: 'main', source: null, elHost: null, elPort: null, elProto: null, elPrices: null, currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
 const savePrefs = () => store.set(PREFS_KEY, prefs);
 
 // ---------- Server configuration ----------
-// sources: which mainnet backends this install allows ("public" = mempool.space, "node" = your own).
-let config = { sources: ['public'], defaultSource: 'public', testnets: [], explorers: {}, nodeUrl: null };
+// sources: which mainnet backends this install allows ("public" = mempool.space, "node" = your
+// own mempool, "electrum" = your own Fulcrum/Electrs for addresses, with a mempool for prices).
+let config = { sources: ['public'], defaultSource: 'public', testnets: [], explorers: {}, nodeUrl: null, electrum: null };
 const isTest = (net) => net !== 'main';
 // Every request goes to this server, which forwards it: /api/<source or test network>/...
 const routeFor = (net, source) => `/api/${isTest(net) ? net : source}`;
-// Prices always come from the selected mainnet source (test coins have no price of their own).
-const priceRoute = (source) => `/api/${source}`;
+// An Electrum server has no prices: with it, prices and transaction links come from a mempool.
+function electrumPrices() {
+  if (config.sources.includes(prefs.elPrices) && prefs.elPrices !== 'electrum') return prefs.elPrices;
+  return config.sources.includes('node') ? 'node' : 'public';
+}
+const mempoolOf = (source) => (source === 'electrum' ? electrumPrices() : source);
+// Prices always come from the selected mainnet mempool (test coins have no price of their own).
+const priceRoute = (source) => `/api/${mempoolOf(source)}`;
+function electrumUrl() {
+  let host = $('elHost').value.trim() || 'umbrel.local';
+  if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
+  return `${$('elProto').value}://${host}:${Number($('elPort').value) || 50001}`;
+}
 function explorerBase(net, source) {
-  let url = config.explorers[isTest(net) ? net : source] || '';
+  let url = config.explorers[isTest(net) ? net : mempoolOf(source)] || '';
   if (url === 'auto') url = `${location.protocol}//${location.hostname}:3006`;
   return url.replace(/\/$/, '');
 }
 const txUrl = (txid) => `${explorerBase(state.network, state.source)}/tx/${txid}`;
-const whereLabel = () => (isTest(state.network) ? `mempool.space (${state.network})` : state.source === 'node' ? t('whereNode') : 'mempool.space');
+const whereLabel = () => (isTest(state.network) ? `mempool.space (${state.network})` : mempoolOf(state.source) === 'node' ? t('whereNode') : 'mempool.space');
 
 // ---------- Network ----------
 async function getJSON(base, path) {
   for (let attempt = 0; attempt < 4; attempt++) {
     let r;
-    try { r = await fetch(base + path); } catch { throw new Error(t('errNetwork')); }
+    try { r = await fetch(base + path, { headers: { 'X-Orange-Dots': '1' } }); } catch { throw new Error(t('errNetwork')); }
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1))); continue; }
-    if (!r.ok) throw new Error(t('errHttp', { code: r.status, msg: (await r.text()).slice(0, 140) }));
+    if (!r.ok) {
+      const msg = (await r.text()).slice(0, 160);
+      throw new Error(base === '/api/electrum' ? t('errElectrum', { msg }) : t('errHttp', { code: r.status, msg }));
+    }
     return r.json();
   }
   throw new Error(t('err429'));
@@ -46,10 +61,12 @@ async function getJSON(base, path) {
 
 async function txsOf(addr) {
   const base = routeFor(state.network, state.source);
-  const all = await getJSON(base, `/address/${addr}/txs`);
+  // Your Electrum server, as typed in the page (the server may pin its own instead).
+  const q = base === '/api/electrum' && !config.electrum?.fixed ? `?srv=${encodeURIComponent(electrumUrl())}` : '';
+  const all = await getJSON(base, `/address/${addr}/txs${q}`);
   let confirmed = all.filter((x) => x.status.confirmed);
   while (confirmed.length >= 25) {
-    const next = await getJSON(base, `/address/${addr}/txs/chain/${confirmed[confirmed.length - 1].txid}`);
+    const next = await getJSON(base, `/address/${addr}/txs/chain/${confirmed[confirmed.length - 1].txid}${q}`);
     if (!next.length) break;
     all.push(...next);
     confirmed = next;
@@ -505,7 +522,15 @@ function syncSourceUi() {
   });
   $('sourceBox').querySelector('.seg').hidden = !both;
   $('sourceBox').querySelector('label').hidden = !both;
-  $('sourceHint').textContent = !both ? t('srcHintNodeOnly') : prefs.source === 'node' ? t('srcHintNode', { url: config.nodeUrl || '' }) : t('srcHintPublic');
+  const el = prefs.source === 'electrum';
+  $('electrumBox').hidden = !el || isTest(prefs.network);
+  ['elHost', 'elPort', 'elProto'].forEach((id) => { $(id).disabled = !!config.electrum?.fixed; });
+  document.querySelectorAll('#elPrices option').forEach((o) => { o.hidden = !config.sources.includes(o.value); });
+  $('elPrices').value = electrumPrices();
+  const pricesName = electrumPrices() === 'node' ? t('pricesFromNode') : 'mempool.space';
+  $('sourceHint').textContent = !both ? t('srcHintNodeOnly')
+    : el ? t(isTest(prefs.network) ? 'srcHintElectrumTest' : 'srcHintElectrum', { prices: pricesName })
+    : prefs.source === 'node' ? t('srcHintNode', { url: config.nodeUrl || '' }) : t('srcHintPublic');
   $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
 }
 
@@ -540,6 +565,16 @@ function wire() {
   $('btnDemo').addEventListener('click', () => run(true));
   $('network').addEventListener('change', () => setNetwork($('network').value));
   document.querySelectorAll('[data-source]').forEach((b) => b.addEventListener('click', () => setSource(b.dataset.source)));
+  // Electrum server fields: remembered in this browser; the server's own setting is the default.
+  const def = (config.electrum?.url || '').match(/^(tcp|ssl):\/\/(.+):(\d+)$/) || [];
+  const fixed = config.electrum?.fixed;
+  $('elProto').value = (!fixed && prefs.elProto) || def[1] || 'tcp';
+  $('elHost').value = (!fixed && prefs.elHost) || (def[2] || '').replace(/^\[|\]$/g, '');
+  $('elPort').value = (!fixed && prefs.elPort) || def[3] || '';
+  ['elHost', 'elPort', 'elProto'].forEach((id) => $(id).addEventListener('change', () => {
+    prefs[id] = $(id).value.trim(); savePrefs();
+  }));
+  $('elPrices').addEventListener('change', () => { prefs.elPrices = $('elPrices').value; savePrefs(); syncSourceUi(); });
   $('currency').value = prefs.currency;
   $('currency').addEventListener('change', () => { prefs.currency = $('currency').value; savePrefs(); if (state) run(state.demo); });
   $('gap').value = prefs.gap;

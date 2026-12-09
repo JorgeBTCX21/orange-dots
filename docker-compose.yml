@@ -10,6 +10,7 @@ services:
     ports:
       - "127.0.0.1:8735:8735"
     environment:
-      SOURCES: ${SOURCES:-public,node}
+      SOURCES: ${SOURCES:-public,node,electrum}
+      ELECTRUM_URL: ${ELECTRUM_URL:-tcp://umbrel.local:50001}
       NODE_URL: ${NODE_URL:-http://umbrel.local:3006}
       NODE_EXPLORER_URL: ${NODE_EXPLORER_URL:-}

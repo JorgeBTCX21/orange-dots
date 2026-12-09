@@ -11,6 +11,7 @@ The page only talks to its own local server (`127.0.0.1:8735`, or the app on you
 | Mode | Addresses go to | Prices go to | Who learns your addresses |
 |---|---|---|---|
 | Desktop, **My node** | Your Mempool instance (`NODE_URL`) | Your Mempool instance | Nobody but you |
+| Desktop, **Fulcrum / Electrs** | Your Electrum server (host and port typed in the page, or `ELECTRUM_URL`) | The mempool chosen next to it: your node's or mempool.space. Only the currency and a timestamp, never an address. | Nobody but you |
 | Desktop, **mempool.space** (your choice, with a warning on screen) | `https://mempool.space` | `https://mempool.space` | mempool.space: addresses and your IP. Never the xpub. |
 | Umbrel (`SOURCES=node`) | The Mempool app on your Umbrel | The Mempool app on your Umbrel | Nobody but you. The public source is disabled on the server. |
 | Testnet4 / Signet / Testnet3 (any mode) | `https://mempool.space/testnet4` (etc.) | Not requested (test coins have no price) | mempool.space: test addresses, worthless coins. Turn off with `TESTNETS=false`. |
@@ -19,6 +20,7 @@ Allowed requests (anything else gets `403`):
 
 - `GET /api/address/<address>/txs` and `/txs/chain/<txid>` (transaction history of one address)
 - `GET /api/v1/prices` and `/api/v1/historical-price?currency=…&timestamp=…` (mainnet sources only)
+- Electrum source: only `blockchain.scripthash.get_history`, `blockchain.transaction.get`, `blockchain.block.header` and `server.version`, to the server you set. The local server only accepts these requests with an `X-Orange-Dots` header, which other websites cannot add without a CORS permission the server never grants, so a page you visit cannot make it connect anywhere. `ELECTRUM_FIXED=true` pins the server.
 
 Nothing else is contacted: no analytics, no telemetry, no update checks, no fonts or images from other sites (fonts are bundled). The server does not log requests.
 

@@ -68,6 +68,25 @@
       <div class="seg wide" role="radiogroup" aria-label="Source">
         <button data-source="public"><span data-i18n="srcPublic"></span></button>
         <button data-source="node"><span data-i18n="srcNode"></span></button>
+        <button data-source="electrum"><span data-i18n="srcElectrum"></span></button>
+      </div>
+      <div id="electrumBox" class="grid" hidden>
+        <div>
+          <label for="elHost" data-i18n="elHost"></label>
+          <input id="elHost" type="text" spellcheck="false" autocomplete="off" placeholder="umbrel.local">
+        </div>
+        <div>
+          <label for="elPort" data-i18n="elPort"></label>
+          <input id="elPort" type="number" min="1" max="65535" placeholder="50001">
+        </div>
+        <div>
+          <label for="elProto" data-i18n="elProto"></label>
+          <select id="elProto"><option value="tcp">TCP</option><option value="ssl">SSL/TLS</option></select>
+        </div>
+        <div>
+          <label for="elPrices" data-i18n="elPrices"></label>
+          <select id="elPrices"><option value="node" data-i18n="elPricesNode"></option><option value="public" data-i18n="srcPublic"></option></select>
+        </div>
       </div>
       <div id="sourceHint" class="hint"></div>
     </div>

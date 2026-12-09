@@ -7,19 +7,25 @@ Data sources for mainnet:
   public  a public mempool instance (default https://mempool.space). Easiest, but that
           service sees the addresses you look up.
   node    your own mempool (e.g. the Umbrel app). Nothing leaves your network.
+  electrum  your own Electrum server (Fulcrum, Electrs). Addresses are looked up there; prices
+          and transaction links still come from a mempool (yours or the public one), and
+          those requests carry no address.
 Test networks (testnet4, signet, testnet3) always use public instances: test coins are worthless.
 
 Configuration (flags or environment variables):
-  --sources         / SOURCES            "public,node" (desktop) or "node" (Umbrel)   default public,node
+  --sources         / SOURCES            "public,node,electrum" (desktop) or "node"   default public,node,electrum
   --default-source  / DEFAULT_SOURCE     source selected on first visit               default: first in SOURCES
   --node            / NODE_URL           your mempool                                  default http://umbrel.local:3006
   --node-explorer   / NODE_EXPLORER_URL  base URL for tx links on your node ("auto" = same host, port 3006)
   --public          / PUBLIC_URL         public mempool                                default https://mempool.space
+  --electrum        / ELECTRUM_URL       Electrum server, tcp://host:port or ssl://...  default tcp://umbrel.local:50001
+  --electrum-fixed  / ELECTRUM_FIXED     "true": the page cannot change the server      default false
   --testnets        / TESTNETS           "true" or "false"                             default true
   --host            / HOST               bind address                                  default 127.0.0.1
   --port            / PORT               port                                          default 8735
 """
 import argparse
+import urllib.parse
 import http.server
 import json
 import os
@@ -29,6 +35,8 @@ import sys
 import urllib.error
 import urllib.request
 import webbrowser
+
+import electrum
 
 # When packaged as a standalone executable (PyInstaller), the app files live in a temp dir.
 BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -58,8 +66,9 @@ CSP = "; ".join([
 ])
 
 
-def make_handler(bases, explorers, client_config):
-    """bases: source -> mempool base URL. Only these sources are reachable."""
+def make_handler(bases, explorers, client_config, electrum_cfg=None):
+    """bases: source -> mempool base URL. Only these sources are reachable.
+    electrum_cfg: {"url": default server, "fixed": bool} when the Electrum source is enabled."""
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **kw):
@@ -77,6 +86,8 @@ def make_handler(bases, explorers, client_config):
             if self.path == "/config.json":
                 return self.reply(200, json.dumps(client_config).encode(), "application/json")
             m = ROUTE.match(self.path)
+            if m and m["src"] == "electrum":
+                return self.electrum(m["rest"])
             if self.path.startswith("/api/"):
                 if not m or m["src"] not in bases:
                     return self.reply(403, b"Source not allowed", "text/plain")
@@ -85,6 +96,37 @@ def make_handler(bases, explorers, client_config):
                     return self.reply(403, b"Endpoint not allowed", "text/plain")
                 return self.forward(bases[m["src"]], "/api/" + m["rest"])
             return super().do_GET()
+
+        def electrum(self, rest):
+            if not electrum_cfg:
+                return self.reply(403, b"Source not allowed", "text/plain")
+            # A custom header cannot be sent cross-site without a CORS preflight, which this
+            # server never grants: other web pages cannot make it connect anywhere.
+            if self.headers.get("X-Orange-Dots") != "1":
+                return self.reply(403, b"Missing header", "text/plain")
+            path, _, query = rest.partition("?")
+            am = re.fullmatch(ADDRESS, path)
+            if not am:
+                return self.reply(403, b"Endpoint not allowed", "text/plain")
+            if am.group(1):  # "next page": the Electrum answer already holds the whole history
+                return self.reply(200, b"[]", "application/json")
+            url = electrum_cfg["url"]
+            srv = urllib.parse.parse_qs(query).get("srv", [None])[0]
+            if srv and not electrum_cfg["fixed"]:
+                url = srv
+            if not url or not electrum.URL.match(url):
+                return self.reply(400, b"Set your Electrum server as tcp://host:port or ssl://host:port", "text/plain")
+            addr = path.split("/")[1]
+            try:
+                body = json.dumps(electrum.address_txs(url, addr)).encode()
+            except ValueError as e:
+                return self.reply(400, str(e).encode(), "text/plain; charset=utf-8")
+            except Exception as e:  # server down, wrong port, TLS on a plain port, ...
+                msg = f"Cannot use the Electrum server {url}: {e or type(e).__name__}"
+                if "WRONG_VERSION_NUMBER" in str(e):
+                    msg += " (this port does not use SSL: choose TCP)"
+                return self.reply(502, msg.encode(), "text/plain; charset=utf-8")
+            return self.reply(200, body, "application/json")
 
         def reply(self, code, body, ctype):
             self.send_response(code)
@@ -113,20 +155,22 @@ def make_handler(bases, explorers, client_config):
 def main():
     env = os.environ.get
     p = argparse.ArgumentParser(description="Orange Dots local server")
-    p.add_argument("--sources", default=env("SOURCES", "public,node"))
+    p.add_argument("--sources", default=env("SOURCES", "public,node,electrum"))
     p.add_argument("--default-source", default=env("DEFAULT_SOURCE"))
     p.add_argument("--node", default=env("NODE_URL") or env("MEMPOOL_URL") or "http://umbrel.local:3006")
     p.add_argument("--node-explorer", default=env("NODE_EXPLORER_URL"))
     p.add_argument("--public", default=env("PUBLIC_URL", "https://mempool.space"))
+    p.add_argument("--electrum", default=env("ELECTRUM_URL", "tcp://umbrel.local:50001"))
+    p.add_argument("--electrum-fixed", default=env("ELECTRUM_FIXED", "false"))
     p.add_argument("--testnets", default=env("TESTNETS", "true"))
     p.add_argument("--host", default=env("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("PORT", "8735")))
     p.add_argument("--no-browser", action="store_true")
     a = p.parse_args()
 
-    sources = [s.strip() for s in a.sources.split(",") if s.strip() in ("public", "node")]
-    if not sources:
-        p.error("--sources must contain 'public' and/or 'node'")
+    sources = [s.strip() for s in a.sources.split(",") if s.strip() in ("public", "node", "electrum")]
+    if not any(s in sources for s in ("public", "node")):
+        p.error("--sources must contain 'public' and/or 'node' (prices always come from a mempool)")
     default = a.default_source if a.default_source in sources else sources[0]
     public = a.public.rstrip("/")
 
@@ -142,6 +186,12 @@ def main():
             bases[net] = explorers[net] = url
             nets.append(net)
 
+    electrum_cfg = None
+    if "electrum" in sources:
+        if a.electrum and not electrum.URL.match(a.electrum):
+            p.error("--electrum must look like tcp://host:port or ssl://host:port")
+        electrum_cfg = {"url": a.electrum, "fixed": a.electrum_fixed.lower() in ("1", "true", "yes", "on")}
+
     client_config = {
         "sources": sources,
         "defaultSource": default,
@@ -149,16 +199,19 @@ def main():
         "explorers": explorers,
         "nodeUrl": a.node if "node" in sources else None,
         "publicUrl": public if "public" in sources else None,
+        "electrum": electrum_cfg,
     }
 
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
-    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(bases, explorers, client_config)) as srv:
+    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(bases, explorers, client_config, electrum_cfg)) as srv:
         url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}/"
         print(f"Orange Dots on {url}")
         print(f"  sources: {', '.join(sources)} (default {default})")
         if "node" in sources:
             print(f"  node:    {a.node}")
+        if electrum_cfg:
+            print(f"  electrum: {a.electrum}" + (" (fixed)" if electrum_cfg["fixed"] else ""))
         print("Ctrl+C to stop.")
         if not a.no_browser:
             webbrowser.open(url)

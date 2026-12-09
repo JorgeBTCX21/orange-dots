@@ -12,14 +12,15 @@ Paste an output descriptor or an xpub (multisig included) and Orange Dots draws 
 
 | | Desktop | Umbrel |
 |---|---|---|
-| Data source | **mempool.space** by default, or **your own node**, chosen in the page | **Your node only** (the Mempool app) |
+| Data source | **mempool.space** by default, **your own Mempool**, or **your own Fulcrum / Electrs**, chosen in the page | **Your node only** (the Mempool app) |
 | Needs a node | No | Yes |
-| Privacy | Choose "My node" for full privacy | Nothing leaves your node |
+| Privacy | Choose "My node" or "Fulcrum / Electrs" for full privacy | Nothing leaves your node |
 
 ## Features
 
 - **Descriptors and multisig:** `wsh(sortedmulti(...))`, `sh(wsh(...))`, `multi`, `wpkh`, `sh(wpkh)`, `pkh` and `tr` (key path). Sparrow-style `/<0;1>/*` multipath, key origins and checksums are accepted. A bare `xpub`/`ypub`/`zpub` works too.
 - **Several wallets on one chart:** paste one descriptor, xpub or single address per line, optionally named (`Savings: wsh(...)`). Everything adds up into one portfolio; transfers between your own wallets only count their fee, and each dot shows which wallet it belongs to. Loose addresses (or `bitcoin:` URIs) are grouped together.
+- **Fulcrum or Electrs:** look your addresses up on your own Electrum server instead of a mempool. Type its host and port (on Umbrel, Fulcrum listens on `50002` and Electrs on `50001`) and pick TCP or SSL. Prices and transaction links still come from a mempool (your node's or mempool.space), and those requests carry no address.
 - **Cost basis from the chain:** each incoming transaction is priced at its block time with the mempool's price data. Exits reduce your balance at average cost.
 - **A card for every dot:** hover to see the date and amount, and click to pin a card with the timestamp, block, amount, price, return and a link to the transaction on mempool.space or on your node, whichever you connected to.
 - **Correct it by hand:** bought on an exchange days before withdrawing? Type your real price. Gifts or mining? Use 0. Edits stay in your browser.
@@ -81,11 +82,13 @@ NODE_URL=http://192.168.1.50:3006 docker compose up -d
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `SOURCES` | `public,node` | Allowed mainnet sources: `public` (mempool.space) and/or `node` |
+| `SOURCES` | `public,node,electrum` | Allowed mainnet sources: `public` (mempool.space), `node` (your Mempool) and `electrum` (your Fulcrum / Electrs). At least one mempool is required for prices. |
 | `DEFAULT_SOURCE` | first in `SOURCES` | Source selected on first visit |
 | `NODE_URL` | `http://umbrel.local:3006` | Your Mempool instance |
 | `NODE_EXPLORER_URL` | same as `NODE_URL` | Base URL for tx links on your node (`auto` = same host, port 3006) |
 | `PUBLIC_URL` | `https://mempool.space` | Public Mempool instance |
+| `ELECTRUM_URL` | `tcp://umbrel.local:50001` | Default Electrum server (`tcp://host:port` or `ssl://host:port`); the page can change it |
+| `ELECTRUM_FIXED` | `false` | `true` pins `ELECTRUM_URL`: the page cannot point the server anywhere else |
 | `TESTNETS` | `true` | Enable testnet4, signet and testnet3 (always via mempool.space) |
 | `HOST` / `PORT` | `127.0.0.1` / `8735` | Bind address and port (`0.0.0.0` in Docker) |
 
@@ -117,7 +120,7 @@ The tag triggers two GitHub Actions workflows:
 ## How it works
 
 1. The descriptor is parsed and addresses are derived in the browser with BIP32 public derivation (`xpub → /0/i` receive and `/1/i` change), until a gap of N unused addresses (20 by default). For multisig, each key is derived at the same index and the keys are sorted (BIP67, for `sortedmulti`) before building the script. Taproot uses the BIP86 key tweak.
-2. The history of each address comes from `/api/address/:addr/txs` on the selected mempool, through the local server.
+2. The history of each address comes from `/api/address/:addr/txs` on the selected mempool, through the local server. With Fulcrum or Electrs, the local server asks for the script hash history (`blockchain.scripthash.get_history`), downloads the raw transactions and the ones they spend, reads block times from the headers and answers in the same format.
 3. The net effect of each transaction on the wallet gives the entries (+) and exits (−).
 4. Entries are priced with `/api/v1/historical-price`, interpolating when the data is sparse. Exits remove BTC at the current average cost.
 
@@ -126,7 +129,8 @@ The tag triggers two GitHub Actions workflows:
 ## Limitations
 
 - The price of an entry is the price at the block in which it arrived, not necessarily what you paid. Use manual edits for the real figure.
-- Transfers between your own wallets look like exits and entries.
+- Transfers to a wallet you did not paste look like exits; paste all your wallets to see only the fees.
+- With Fulcrum or Electrs, the first scan of a busy wallet is slower than with a mempool: every transaction and the ones it spends are downloaded one by one. Later scans reuse an in-memory cache.
 - Taproot script trees, miniscript and timelocked descriptors are not supported yet.
 
 ## Roadmap
