@@ -607,7 +607,8 @@ function syncSourceUi() {
   $('elPrices').value = electrumPrices();
   const pricesName = electrumPrices() === 'node' ? t('pricesFromNode') : 'mempool.space';
   $('sourceHint').textContent = !both ? t('srcHintNodeOnly')
-    : el ? t(isTest(prefs.network) ? 'srcHintElectrumTest' : 'srcHintElectrum', { prices: pricesName })
+    : el ? (isTest(prefs.network) ? t('srcHintElectrumTest', { prices: pricesName })
+      : `${t('srcHintElectrum', { prices: pricesName })} ${t(electrumPrices() === 'node' ? 'srcHintElPricesNode' : 'srcHintElPricesPublic')}`)
     : prefs.source === 'node' ? t(nodeTyped() ? 'srcHintNodeTyped' : 'srcHintNode', { url: nodeTyped() ? nodeUrl() : config.nodeUrl || '' }) : t('srcHintPublic');
   const publicNow = prefs.source === 'public' || isTest(prefs.network);
   $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
