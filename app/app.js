@@ -66,7 +66,7 @@ async function getJSON(base, path) {
       headers['X-Tor'] = '1';
       if (prefs.torPort) headers['X-Tor-Port'] = String(prefs.torPort);
     }
-    try { r = await fetch(base + path, { headers }); } catch { throw new Error(t('errNetwork')); }
+    try { r = await fetch(base + path, { headers, signal: abort?.signal }); } catch { throw new Error(t(cancelled() ? 'cancelled' : 'errNetwork')); }
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1))); continue; }
     if (!r.ok) {
       const msg = (await r.text()).slice(0, 160);
@@ -78,6 +78,13 @@ async function getJSON(base, path) {
 }
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// Toggle buttons: the "on" look and, for screen readers, aria-pressed.
+const setOn = (el, on) => { el.classList.toggle('on', !!on); el.setAttribute('aria-pressed', on ? 'true' : 'false'); };
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+// The scan in progress can be cancelled: every request carries this signal.
+let abort = null;
+const cancelled = () => !!abort?.signal.aborted;
 
 async function txsOf(addr) {
   const base = routeFor(state.network, state.source);
@@ -104,7 +111,10 @@ const lanes = () => (isPublicRoute(routeFor(state.network, state.source)) ? 2 : 
 async function pool(items, n, fn) {
   const res = new Array(items.length); let k = 0;
   await Promise.all(Array.from({ length: n }, async () => {
-    while (k < items.length) { const i = k++; res[i] = await fn(items[i], i); }
+    while (k < items.length) {
+      if (cancelled()) throw new Error(t('cancelled'));
+      const i = k++; res[i] = await fn(items[i], i);
+    }
   }));
   return res;
 }
@@ -289,18 +299,24 @@ function render() {
   renderTable(edits);
   renderChart(r);
   if (pinned) showPin(pinned.m, pinned.x, pinned.y);
-  document.querySelectorAll('[data-range]').forEach((b) => b.classList.toggle('on', b.dataset.range === prefs.range));
-  $('btnLog').classList.toggle('on', prefs.log);
+  document.querySelectorAll('[data-range]').forEach((b) => setOn(b, b.dataset.range === prefs.range));
+  setOn($('btnLog'), prefs.log);
   $('btnUnit').textContent = prefs.unit === 'sats' ? 'sats' : '₿';
-  $('btnHide').classList.toggle('on', prefs.hidden);
+  setOn($('btnHide'), prefs.hidden);
   $('btnHide').title = prefs.hidden ? t('show') : t('hide');
 }
 
+const PAGE = 50;
+
 function renderTable(edits) {
   const { moves, now, currency } = state;
+  state.shown ??= PAGE;
+  const left = moves.length - state.shown;
+  $('btnMore').hidden = left <= 0;
+  $('btnMore').textContent = t('showMore', { n: Math.min(PAGE, left), left });
   const many = state.wallets.length > 1;
   $('table').innerHTML = `<thead><tr><th>${t('thDate')}</th><th>${t('thType')}</th>${many ? `<th>${t('thWallet')}</th>` : ''}<th>${t('thAmount')}</th><th>${t('thPrice')} (${currency})</th><th>${t('thValue')}</th><th>${t('thResult')}</th><th>${t('thTx')}</th></tr></thead><tbody>` +
-    [...moves].reverse().map((m) => {
+    [...moves].reverse().slice(0, state.shown).map((m) => {
       const b = Math.abs(m.net) / SAT;
       const entry = m.net > 0;
       const edited = entry && edits[m.txid] != null;
@@ -492,10 +508,29 @@ async function loadPrices(moves, exact) {
   return { series, now };
 }
 
+// While a scan runs: Analyze and Demo are disabled and Cancel is shown.
+function busy(on) {
+  $('btnAnalyze').disabled = $('btnDemo').disabled = on;
+  $('btnCancel').hidden = !on;
+  if (on) abort = new AbortController();
+}
+
+function fail(e) {
+  if (cancelled()) return status(t('cancelled'));
+  console.error(e);
+  status(e.message || String(e), false, true);
+}
+
+// The summary of the folded options says what is set, so they rarely need opening.
+function syncAdvanced() {
+  const net = $('network').selectedOptions[0]?.textContent || '';
+  $('advSummary').textContent = `· ${net} · ${prefs.currency} · gap ${prefs.gap}`;
+}
+
 // A new currency only needs new prices: the addresses are not looked up again.
 async function reprice() {
   if (!state?.moves) return;
-  $('btnAnalyze').disabled = $('btnDemo').disabled = true;
+  busy(true);
   try {
     state.currency = prefs.currency;
     const { series, now } = await loadPrices(state.moves, !state.demo);
@@ -503,22 +538,23 @@ async function reprice() {
     render();
     status(t('repriced', { cur: state.currency }));
   } catch (e) {
-    console.error(e);
-    status(e.message || String(e), false, true);
+    fail(e);
   } finally {
-    $('btnAnalyze').disabled = $('btnDemo').disabled = false;
+    busy(false);
   }
 }
 
 function setCurrency(cur) {
   prefs.currency = cur; savePrefs();
   $('currency').value = cur;
-  document.querySelectorAll('[data-cur]').forEach((b) => b.classList.toggle('on', b.dataset.cur === cur));
+  document.querySelectorAll('[data-cur]').forEach((b) => setOn(b, b.dataset.cur === cur));
+  syncAdvanced();
   if (state?.moves) reprice();
 }
 
 async function run(demo) {
-  $('btnAnalyze').disabled = $('btnDemo').disabled = true;
+  const prev = state;
+  busy(true);
   $('verify').hidden = true;
   hidePin();
   try {
@@ -558,12 +594,12 @@ async function run(demo) {
     $('results').hidden = false;
     render();
     status(demo ? t('demoNotice') : (state.wallets.length > 1 ? `${t('nWallets', { n: state.wallets.length })} · ` : '') + t('done', { addrs: used, moves: moves.length }));
-    $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('results').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
   } catch (e) {
-    console.error(e);
-    status(e.message || String(e), false, true);
+    if (prev?.moves) state = prev; // keep the previous results usable
+    fail(e);
   } finally {
-    $('btnAnalyze').disabled = $('btnDemo').disabled = false;
+    busy(false);
   }
 }
 
@@ -583,6 +619,7 @@ function setNetwork(net) {
   $('netBadge').hidden = !test;
   $('netBadge').textContent = net;
   syncSourceUi();
+  syncAdvanced();
 }
 
 function setSource(src) {
@@ -595,7 +632,7 @@ function syncSourceUi() {
   const both = config.sources.length > 1;
   document.querySelectorAll('[data-source]').forEach((b) => {
     b.hidden = !config.sources.includes(b.dataset.source);
-    b.classList.toggle('on', b.dataset.source === prefs.source);
+    setOn(b, b.dataset.source === prefs.source);
   });
   $('sourceBox').querySelector('.seg').hidden = !both;
   $('sourceBox').querySelector('label').hidden = !both;
@@ -614,7 +651,7 @@ function syncSourceUi() {
   $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
   $('publicWarn').textContent = t(torOn() ? 'publicWarnTor' : 'publicWarn');
   $('torBox').hidden = !(config.tor && publicNow);
-  document.querySelectorAll('[data-conn]').forEach((b) => b.classList.toggle('on', (b.dataset.conn === 'tor') === torOn()));
+  document.querySelectorAll('[data-conn]').forEach((b) => setOn(b, (b.dataset.conn === 'tor') === torOn()));
   $('torPortBox').hidden = !torOn();
   $('torPort').value = prefs.torPort || '';
   $('torHint').hidden = $('torBox').hidden || !torOn();
@@ -640,13 +677,23 @@ function applyTheme() {
 function applyLang() {
   setLang(prefs.lang);
   applyTheme();
-  document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('on', b.dataset.lang === prefs.lang));
+  document.querySelectorAll('[data-lang]').forEach((b) => setOn(b, b.dataset.lang === prefs.lang));
+  syncAdvanced();
+  $('btnAnalyze').title = `${t('analyze')} (${t('analyzeHint')})`;
+  $('btnAnalyze').setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
+  $('desc').setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
   syncSourceUi();
   render();
 }
 
 function wire() {
   $('desc').addEventListener('input', syncBareType);
+  // Ctrl+Enter (Cmd+Enter on a Mac) analyzes from the descriptor field.
+  $('desc').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !$('btnAnalyze').disabled) { e.preventDefault(); run(false); }
+  });
+  $('btnCancel').addEventListener('click', () => { abort?.abort(); status(t('cancelling'), true); });
+  $('btnMore').addEventListener('click', () => { state.shown += PAGE; render(); });
   $('btnAnalyze').addEventListener('click', () => run(false));
   $('btnDemo').addEventListener('click', () => run(true));
   $('network').addEventListener('change', () => setNetwork($('network').value));
@@ -683,9 +730,9 @@ function wire() {
   $('currency').value = prefs.currency;
   $('currency').addEventListener('change', () => setCurrency($('currency').value));
   document.querySelectorAll('[data-cur]').forEach((b) => b.addEventListener('click', () => setCurrency(b.dataset.cur)));
-  document.querySelectorAll('[data-cur]').forEach((b) => b.classList.toggle('on', b.dataset.cur === prefs.currency));
+  document.querySelectorAll('[data-cur]').forEach((b) => setOn(b, b.dataset.cur === prefs.currency));
   $('gap').value = prefs.gap;
-  $('gap').addEventListener('change', () => { prefs.gap = Math.max(5, Math.min(200, Number($('gap').value) || 20)); $('gap').value = prefs.gap; savePrefs(); });
+  $('gap').addEventListener('change', () => { prefs.gap = Math.max(5, Math.min(200, Number($('gap').value) || 20)); $('gap').value = prefs.gap; savePrefs(); syncAdvanced(); });
   document.querySelectorAll('[data-lang]').forEach((b) => b.addEventListener('click', () => { prefs.lang = b.dataset.lang; savePrefs(); applyLang(); }));
   document.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => { prefs.range = b.dataset.range; savePrefs(); hidePin(); render(); }));
   $('btnLog').addEventListener('click', () => { prefs.log = !prefs.log; savePrefs(); hidePin(); render(); });

@@ -11,6 +11,11 @@
 - **Local server hardened:** it only answers pages opened as `localhost` / `127.0.0.1` (blocks DNS rebinding; `ALLOWED_HOSTS` for other names, `*` in the Docker image) and every data request needs the page's own header.
 - **€ / $ next to the chart:** switching currency only reloads prices, without looking the addresses up again. Edited prices are now kept per currency.
 - **Erase everything saved in this browser**, at the bottom of the page.
+- **Shorter form:** network, currency and gap limit are folded under *Advanced options*, whose summary shows what is set.
+- **Cancel** a search in progress; the previous results stay usable.
+- **Long histories:** the table shows 50 moves at a time (*Show more*) and its header stays visible while scrolling.
+- **Ctrl + Enter** (Cmd + Enter) analyzes from the descriptor field.
+- Accessibility: toggle buttons announce their state (`aria-pressed`); animations and smooth scrolling respect *reduce motion*.
 - Price hint and PRIVACY.md now say that, with mempool.space for prices, each transaction's block time is sent.
 - Executables and Docker image carry signed build provenance (`gh attestation verify`).
 

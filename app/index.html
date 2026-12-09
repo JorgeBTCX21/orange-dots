@@ -44,6 +44,11 @@
           <option value="tr" data-i18n="typeTr"></option>
         </select>
       </div>
+    </div>
+
+    <details id="advanced" class="advanced">
+      <summary><span data-i18n="advanced"></span> <span id="advSummary" class="muted"></span></summary>
+      <div class="grid">
       <div>
         <label for="network" data-i18n="network"></label>
         <select id="network">
@@ -61,11 +66,12 @@
         <label for="gap" data-i18n="gap"></label>
         <input id="gap" type="number" min="5" max="200" value="20">
       </div>
-    </div>
+      </div>
+    </details>
 
     <div id="sourceBox" class="source">
       <label data-i18n="sourceLabel"></label>
-      <div class="seg wide" role="radiogroup" aria-label="Source">
+      <div class="seg wide" role="group" aria-label="Source">
         <button data-source="public"><span data-i18n="srcPublic"></span></button>
         <button data-source="node"><span data-i18n="srcNode"></span></button>
         <button data-source="electrum"><span data-i18n="srcElectrum"></span></button>
@@ -105,7 +111,7 @@
       <div id="sourceHint" class="hint"></div>
       <div id="torBox" class="connbox" hidden>
         <label data-i18n="connLabel"></label>
-        <div class="seg" role="radiogroup" aria-label="Connection">
+        <div class="seg" role="group" aria-label="Connection">
           <button type="button" data-conn="direct" data-i18n="connDirect"></button><button type="button" data-conn="tor">Tor</button>
         </div>
         <span id="torPortBox" hidden><label for="torPort" data-i18n="torPort"></label> <input id="torPort" type="number" min="1" max="65535" placeholder="9150 / 9050"></span>
@@ -117,6 +123,7 @@
     <div class="actions">
       <button id="btnAnalyze" class="primary" data-i18n="analyze"></button>
       <button id="btnDemo" class="ghost" data-i18n="demo"></button>
+      <button id="btnCancel" class="ghost" type="button" data-i18n="cancel" hidden></button>
       <span id="status" role="status"></span>
     </div>
     <div id="progress" class="progress" hidden><div></div></div>
@@ -167,6 +174,7 @@
       </div>
       <div class="hint" data-i18n="movesHint"></div>
       <div class="tablewrap"><table id="table"></table></div>
+      <div class="more"><button id="btnMore" class="chip" type="button" hidden></button></div>
     </div>
   </section>
 
