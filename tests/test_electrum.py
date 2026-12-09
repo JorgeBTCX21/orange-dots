@@ -87,6 +87,7 @@ class ElectrumSource(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.fake = socketserver.ThreadingTCPServer(("127.0.0.1", 0), FakeElectrum)
+        cls.fake.daemon_threads = True  # kept Electrum connections must not block the exit
         threading.Thread(target=cls.fake.serve_forever, daemon=True).start()
         cls.el = f"tcp://127.0.0.1:{cls.fake.server_address[1]}"
         cls.node, node_url = serve(Upstream, "node")
