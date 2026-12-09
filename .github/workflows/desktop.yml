@@ -6,6 +6,10 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing version tag to build and release (e.g. v0.1.1)"
+        required: true
 
 permissions:
   contents: write
@@ -22,7 +26,7 @@ jobs:
           - os: macos-latest
             asset: orange-dots-macos-arm64
             sep: ":"
-          - os: macos-13
+          - os: macos-15-intel
             asset: orange-dots-macos-x64
             sep: ":"
           - os: ubuntu-22.04
@@ -34,6 +38,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 20
@@ -56,7 +62,7 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -67,5 +73,6 @@ jobs:
         run: cd dist && sha256sum * > SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: dist/*
           draft: true
