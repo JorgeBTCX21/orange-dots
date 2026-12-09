@@ -324,8 +324,20 @@ function renderChart(r) {
   const entries = visible.filter((m) => m.net > 0), exits = visible.filter((m) => m.net < 0);
   const maxS = Math.max(...moves.map((m) => Math.abs(m.net)));
   const radius = (s) => 4 + 16 * Math.sqrt(Math.abs(s) / maxS);
-  const avg = r.steps.filter((p) => p.avg != null).map((p) => ({ x: Math.max(p.t, t0) * 1000, y: p.avg }));
-  if (avg.length && r.avg) avg.push({ x: nowTs * 1000, y: r.avg });
+  // The average only exists while you hold something: when the balance drops
+  // to zero the line ends there and starts again at the next entry.
+  const avg = [];
+  let prev = null;
+  for (const p of r.steps) {
+    const x = Math.max(p.t, t0) * 1000;
+    if (p.avg == null) {
+      if (prev != null) avg.push({ x, y: prev }, { x, y: null });
+    } else {
+      avg.push({ x, y: p.avg });
+    }
+    prev = p.avg;
+  }
+  if (r.avg) avg.push({ x: nowTs * 1000, y: r.avg });
 
   const blue = cssVar('--blue'), orange = cssVar('--orange'), red = cssVar('--red'), muted = cssVar('--muted'), grid = cssVar('--line'), card = cssVar('--card');
   const fmtAxis = (v) => new Intl.NumberFormat(locale(), { style: 'currency', currency: state.currency, notation: 'compact', maximumFractionDigits: 1 }).format(v);

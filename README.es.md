@@ -6,7 +6,7 @@ Pegas un descriptor o una xpub, también de multifirma, y Orange Dots dibuja el 
 
 [Read in English](README.md)
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png"><img alt="Orange Dots en testnet4: modo claro y oscuro" src="docs/screenshot-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png"><img alt="Demo de Orange Dots: entradas, precio medio y rentabilidad" src="docs/screenshot-light.png"></picture>
 
 ## Dos formas de usarlo
 

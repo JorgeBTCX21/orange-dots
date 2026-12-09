@@ -6,7 +6,7 @@ Paste an output descriptor or an xpub (multisig included) and Orange Dots draws 
 
 [Leer en español](README.es.md)
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png"><img alt="Orange Dots on testnet4: light and dark mode" src="docs/screenshot-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png"><img alt="Orange Dots demo: entries, average price and return" src="docs/screenshot-light.png"></picture>
 
 ## Two ways to run it
 
