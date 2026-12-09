@@ -35,9 +35,9 @@ Paste an output descriptor or an xpub (multisig included) and Orange Dots draws 
 Full details, with every network request per mode: [PRIVACY.md](PRIVACY.md).
 
 - The xpub or descriptor never leaves your browser, not even to the local server. It is never stored or logged.
-- **mempool.space mode:** that service sees the addresses you look up and your IP address. The page warns you about this. Use it for practice or watch-only wallets you don't mind exposing.
+- **mempool.space mode:** that service sees the addresses you look up and your IP address. The page warns you about this. Use it for practice or watch-only wallets you don't mind exposing. Choose **Connection: Tor** to hide your IP: requests go to mempool.space's `.onion`, one Tor circuit per address, with random pauses, and never directly if Tor is not running.
 - **Node mode:** addresses and prices only travel to your own Mempool instance.
-- The bundled server forwards only an allow-list of read-only endpoints (address history and prices) to the configured sources. It is not an open proxy, and it binds to `127.0.0.1` by default.
+- The bundled server forwards only an allow-list of read-only endpoints (address history and prices) to the configured sources. It is not an open proxy, it binds to `127.0.0.1` by default, and it only answers pages opened as `localhost` / `127.0.0.1` (no DNS rebinding).
 - A strict Content-Security-Policy only lets the page talk to its own server. No analytics, no telemetry, no outside fonts.
 - The JS libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are bundled into the executables and the Docker image. Running from source without `node build.mjs`, the libraries come from jsDelivr with pinned versions. Either way they never receive addresses.
 - `python -m unittest discover -s tests` checks all of this; CI runs it on every push.
@@ -91,6 +91,9 @@ NODE_URL=http://192.168.1.50:3006 docker compose up -d
 | `PUBLIC_URL` | `https://mempool.space` | Public Mempool instance |
 | `ELECTRUM_URL` | `tcp://umbrel.local:50001` | Default Electrum server (`tcp://host:port` or `ssl://host:port`); the page can change it |
 | `ELECTRUM_FIXED` | `false` | `true` pins `ELECTRUM_URL`: the page cannot point the server anywhere else |
+| `TOR` | `auto` (`false` in Docker) | `auto` offers *Connection: Tor* for mempool.space; `false` hides it |
+| `TOR_PROXY` | finds `9150` or `9050` | Tor SOCKS proxy, `host:port`; when set, the page cannot change it |
+| `ALLOWED_HOSTS` | local names (`*` in the image) | Extra host names the server answers to, comma-separated; `*` = any |
 | `TESTNETS` | `true` | Enable testnet4, signet and testnet3 (always via mempool.space) |
 | `HOST` / `PORT` | `127.0.0.1` / `8735` | Bind address and port (`0.0.0.0` in Docker) |
 
@@ -118,6 +121,8 @@ git tag v0.1.0 && git push --tags
 The tag triggers two GitHub Actions workflows:
 - **Docker image:** builds a multi-arch image (amd64 + arm64) and publishes it to `ghcr.io/<owner>/orange-dots`.
 - **Desktop builds:** builds standalone executables for Windows, macOS (x64, also runs on Apple Silicon) and Linux, and attaches them to a **draft** release, which you review and publish by hand.
+
+Both sign a build provenance for what they produce: `gh attestation verify <file> --repo JorgeBTCX21/orange-dots`.
 
 ## How it works
 

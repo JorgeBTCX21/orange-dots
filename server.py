@@ -22,6 +22,9 @@ Configuration (flags or environment variables):
   --electrum        / ELECTRUM_URL       Electrum server, tcp://host:port or ssl://...  default tcp://umbrel.local:50001
   --electrum-fixed  / ELECTRUM_FIXED     "true": the page cannot change the server      default false
   --testnets        / TESTNETS           "true" or "false"                             default true
+  --tor             / TOR                "auto" (offer it in the page), "false"          default auto
+  --tor-proxy       / TOR_PROXY          Tor SOCKS proxy, host:port                     default: finds 9150 or 9050
+  --allowed-hosts   / ALLOWED_HOSTS      extra Host names accepted ("*" = any)           default: only local names
   --host            / HOST               bind address                                  default 127.0.0.1
   --port            / PORT               port                                          default 8735
 """
@@ -38,6 +41,7 @@ import urllib.request
 import webbrowser
 
 import electrum
+import tor
 
 # When packaged as a standalone executable (PyInstaller), the app files live in a temp dir.
 BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -69,10 +73,26 @@ CSP = "; ".join([
 ])
 
 
-def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editable=False):
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+TEST_ONION_PATHS = {"testnet4": "/testnet4", "signet": "/signet", "testnet": "/testnet"}
+
+
+def host_name(header):
+    """Host header without the port: "localhost:8735" -> "localhost", "[::1]:8735" -> "::1"."""
+    h = (header or "").strip().lower()
+    if h.startswith("["):
+        return h[1:h.find("]")] if "]" in h else ""
+    return h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+
+
+def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editable=False,
+                 allowed_hosts=None, tor_cfg=None):
     """bases: source -> mempool base URL. Only these sources are reachable.
     electrum_cfg: {"url": default server, "fixed": bool} when the Electrum source is enabled.
-    node_editable: the page may point the "node" source at another mempool (desktop)."""
+    node_editable: the page may point the "node" source at another mempool (desktop).
+    allowed_hosts: Host names accepted besides the local ones; {"*"} accepts any.
+    tor_cfg: {"proxy": "host:port" or None} when the page may send requests through Tor."""
+    hosts = LOCAL_HOSTS | {h.lower() for h in (allowed_hosts or ())}
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *a, **kw):
@@ -87,8 +107,20 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             super().end_headers()
 
         def do_GET(self):
+            # DNS rebinding: a website that points its own name at 127.0.0.1 would reach this
+            # server with its name in the Host header. Only local names (or the ones set in
+            # ALLOWED_HOSTS) are served.
+            if "*" not in hosts and host_name(self.headers.get("Host")) not in hosts:
+                return self.reply(421, b"Unknown host", "text/plain")
             if self.path == "/config.json":
                 return self.reply(200, json.dumps(client_config).encode(), "application/json")
+            if self.path.startswith("/api/") or self.path == "/tor-status":
+                # A custom header cannot be sent cross-site without a CORS preflight, which
+                # this server never grants: other web pages cannot use it to fetch anything.
+                if self.headers.get("X-Orange-Dots") != "1":
+                    return self.reply(403, b"Missing header", "text/plain")
+            if self.path == "/tor-status":
+                return self.tor_status()
             m = ROUTE.match(self.path)
             if m and m["src"] == "electrum":
                 return self.electrum(m["rest"])
@@ -106,16 +138,47 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                     if not NODE_URL.match(typed):
                         return self.reply(400, b"Your mempool must look like http://host:port", "text/plain")
                     base = typed.rstrip("/")
-                return self.forward(base, "/api/" + m["rest"])
+                via_tor = self.headers.get("X-Tor") == "1" and tor_cfg is not None
+                if via_tor and m["src"] in TEST_ONION_PATHS and base.startswith("https://mempool.space"):
+                    base = tor.MEMPOOL_ONION + TEST_ONION_PATHS[m["src"]]
+                elif via_tor and m["src"] == "public" and base == "https://mempool.space":
+                    base = tor.MEMPOOL_ONION
+                elif via_tor and m["src"] == "node":
+                    via_tor = False  # your own mempool is on your network (or a .onion, below)
+                if urllib.parse.urlsplit(base).hostname.endswith(".onion"):
+                    via_tor = True
+                # One circuit per address (the "next page" of the same address reuses it).
+                am = re.match(r"address/([a-zA-Z0-9]+)/", m["rest"])
+                return self.forward(base, "/api/" + m["rest"], via_tor, am.group(1) if am else None)
             return super().do_GET()
+
+        def tor_proxy(self):
+            if tor_cfg is None:
+                raise tor.TorError("Tor is disabled on this server")
+            configured = tor_cfg.get("proxy")
+            # The page may pick the local port of your Tor proxy (always on 127.0.0.1),
+            # unless TOR_PROXY was set when the server started.
+            port = self.headers.get("X-Tor-Port", "")
+            if not configured and port:
+                if not port.isdigit() or not 0 < int(port) < 65536:
+                    raise tor.TorError("the Tor port must be a number between 1 and 65535")
+                configured = f"127.0.0.1:{int(port)}"
+            proxy = tor.find_proxy(configured)
+            if not proxy:
+                raise tor.TorError("Tor is not running: open Tor Browser (port 9150) or start the Tor service (9050)")
+            return proxy
+
+        def tor_status(self):
+            try:
+                host, port = self.tor_proxy()
+                body = {"ok": True, "proxy": f"{host}:{port}"}
+            except tor.TorError as e:
+                body = {"ok": False, "error": str(e)}
+            return self.reply(200, json.dumps(body).encode(), "application/json")
 
         def electrum(self, rest):
             if not electrum_cfg:
                 return self.reply(403, b"Source not allowed", "text/plain")
-            # A custom header cannot be sent cross-site without a CORS preflight, which this
-            # server never grants: other web pages cannot make it connect anywhere.
-            if self.headers.get("X-Orange-Dots") != "1":
-                return self.reply(403, b"Missing header", "text/plain")
             path, _, query = rest.partition("?")
             am = re.fullmatch(ADDRESS, path)
             if not am:
@@ -130,7 +193,11 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                 return self.reply(400, b"Set your Electrum server as tcp://host:port or ssl://host:port", "text/plain")
             addr = path.split("/")[1]
             try:
-                body = json.dumps(electrum.address_txs(url, addr)).encode()
+                connect = None
+                if electrum.URL.match(url)[2].endswith(".onion"):  # an onion server: through Tor
+                    proxy = self.tor_proxy()
+                    connect = lambda h, p: tor.connect(proxy, h, p, isolation=addr)  # noqa: E731
+                body = json.dumps(electrum.address_txs(url, addr, connect)).encode()
             except ValueError as e:
                 return self.reply(400, str(e).encode(), "text/plain; charset=utf-8")
             except Exception as e:  # server down, wrong port, TLS on a plain port, ...
@@ -148,8 +215,15 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             self.end_headers()
             self.wfile.write(body)
 
-        def forward(self, base, path):
-            req = urllib.request.Request(base.rstrip("/") + path, headers={"User-Agent": "orange-dots"})
+        def forward(self, base, path, via_tor=False, isolation=None):
+            url = base.rstrip("/") + path
+            if via_tor:
+                try:
+                    status, body, ctype = tor.get(url, self.tor_proxy(), isolation)
+                    return self.reply(status, body, ctype if status < 400 else "text/plain; charset=utf-8")
+                except Exception as e:  # never fall back to a direct connection
+                    return self.reply(502, f"Tor: {e or type(e).__name__}".encode(), "text/plain; charset=utf-8")
+            req = urllib.request.Request(url, headers={"User-Agent": "orange-dots"})
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
                     self.reply(r.status, r.read(), r.headers.get("Content-Type", "application/json"))
@@ -176,6 +250,9 @@ def main():
     p.add_argument("--electrum", default=env("ELECTRUM_URL", "tcp://umbrel.local:50001"))
     p.add_argument("--electrum-fixed", default=env("ELECTRUM_FIXED", "false"))
     p.add_argument("--testnets", default=env("TESTNETS", "true"))
+    p.add_argument("--tor", default=env("TOR", "auto"))
+    p.add_argument("--tor-proxy", default=env("TOR_PROXY"))
+    p.add_argument("--allowed-hosts", default=env("ALLOWED_HOSTS", ""))
     p.add_argument("--host", default=env("HOST", "127.0.0.1"))
     p.add_argument("--port", type=int, default=int(env("PORT", "8735")))
     p.add_argument("--no-browser", action="store_true")
@@ -206,6 +283,9 @@ def main():
             p.error("--electrum must look like tcp://host:port or ssl://host:port")
         electrum_cfg = {"url": a.electrum, "fixed": a.electrum_fixed.lower() in ("1", "true", "yes", "on")}
 
+    tor_cfg = None if a.tor.lower() in ("0", "false", "no", "off") else {"proxy": a.tor_proxy}
+    allowed = {h.strip() for h in a.allowed_hosts.split(",") if h.strip()}
+
     client_config = {
         "sources": sources,
         "defaultSource": default,
@@ -215,11 +295,12 @@ def main():
         "nodeFixed": node_fixed,
         "publicUrl": public if "public" in sources else None,
         "electrum": electrum_cfg,
+        "tor": tor_cfg is not None,
     }
 
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
-    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(bases, explorers, client_config, electrum_cfg, not node_fixed)) as srv:
+    with socketserver.ThreadingTCPServer((a.host, a.port), make_handler(bases, explorers, client_config, electrum_cfg, not node_fixed, allowed, tor_cfg)) as srv:
         url = f"http://{'127.0.0.1' if a.host in ('0.0.0.0', '') else a.host}:{a.port}/"
         print(f"Orange Dots on {url}")
         print(f"  sources: {', '.join(sources)} (default {default})")

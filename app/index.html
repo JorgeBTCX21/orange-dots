@@ -103,6 +103,14 @@
         </div>
       </div>
       <div id="sourceHint" class="hint"></div>
+      <div id="torBox" class="connbox" hidden>
+        <label data-i18n="connLabel"></label>
+        <div class="seg" role="radiogroup" aria-label="Connection">
+          <button type="button" data-conn="direct" data-i18n="connDirect"></button><button type="button" data-conn="tor">Tor</button>
+        </div>
+        <span id="torPortBox" hidden><label for="torPort" data-i18n="torPort"></label> <input id="torPort" type="number" min="1" max="65535" placeholder="9150 / 9050"></span>
+      </div>
+      <div id="torHint" class="hint" hidden></div>
     </div>
     <div id="publicWarn" class="warn" hidden data-i18n="publicWarn"></div>
 
@@ -123,6 +131,9 @@
       <div class="cardhead">
         <h2 data-i18n="chartTitle"></h2>
         <div class="tools">
+          <div class="seg" role="group" aria-label="Currency">
+            <button data-cur="EUR">€</button><button data-cur="USD">$</button>
+          </div>
           <div class="seg" role="group" aria-label="Range">
             <button data-range="1" data-i18n="range1"></button><button data-range="3" data-i18n="range3"></button><button data-range="5" data-i18n="range5"></button><button data-range="all" data-i18n="rangeAll"></button>
           </div>
@@ -159,7 +170,7 @@
     </div>
   </section>
 
-  <footer data-i18n="footer"></footer>
+  <footer><span data-i18n="footer"></span> · <button id="btnForget" class="linkbtn" type="button" data-i18n="forget"></button></footer>
 </main>
 <script type="module" src="app.js"></script>
 </body>

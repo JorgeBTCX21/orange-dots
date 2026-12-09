@@ -205,12 +205,13 @@ TIMES = _LRU(200000)
 
 # ---------- Protocol ----------
 class Client:
-    def __init__(self, url, timeout=60):
+    def __init__(self, url, timeout=60, connect=None):
+        """connect(host, port) -> socket, to go through Tor; plain TCP otherwise."""
         m = URL.match(url)
         if not m:
             raise ElectrumError("Electrum server must look like tcp://host:port or ssl://host:port")
         scheme, host, port = m[1], m[2].strip("[]"), int(m[3])
-        sock = socket.create_connection((host, port), timeout=timeout)
+        sock = connect(host, port) if connect else socket.create_connection((host, port), timeout=timeout)
         if scheme == "ssl":
             # Personal servers (Fulcrum, Electrs behind a proxy) use self-signed certificates.
             ctx = ssl.create_default_context()
@@ -279,11 +280,11 @@ def _load_times(c, heights):
         TIMES.put(h, int.from_bytes(bytes.fromhex(hdr)[68:72], "little"))
 
 
-def address_txs(url, addr):
+def address_txs(url, addr, connect=None):
     """Transactions of a mainnet address, in the mempool/Esplora format the app reads."""
     spk = address_to_script(addr)
     scripthash = hashlib.sha256(spk).digest()[::-1].hex()
-    with Client(url) as c:
+    with Client(url, connect=connect) as c:
         hist = c.call("blockchain.scripthash.get_history", [scripthash]) or []
         txids = [h["tx_hash"] for h in hist]
         _load_txs(c, txids)

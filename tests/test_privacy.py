@@ -43,9 +43,11 @@ def serve(handler, label=None):
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 
 
-def get(url):
+def get(url, headers=None):
+    """GET as the page does it (with the X-Orange-Dots header) unless headers say otherwise."""
+    req = urllib.request.Request(url, headers={"X-Orange-Dots": "1"} if headers is None else headers)
     try:
-        with urllib.request.urlopen(url, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=10) as r:
             return r.status, dict(r.headers), r.read()
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read()
@@ -116,7 +118,7 @@ class TypedNode(unittest.TestCase):
         Upstream.hits.clear()
 
     def fetch(self, base, header):
-        req = urllib.request.Request(f"{base}/api/node/address/{ADDR}/txs", headers={"X-Node-Url": header})
+        req = urllib.request.Request(f"{base}/api/node/address/{ADDR}/txs", headers={"X-Node-Url": header, "X-Orange-Dots": "1"})
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status
@@ -134,6 +136,41 @@ class TypedNode(unittest.TestCase):
     def test_only_plain_mempool_urls(self):
         for bad in ("file:///etc/passwd", "http://user:pw@host:1", "http://host:1/api/../x", "gopher://x:1"):
             self.assertEqual(self.fetch(self.url, bad), 400, bad)
+        self.assertEqual(Upstream.hits, [])
+
+
+class LocalOnly(unittest.TestCase):
+    """DNS rebinding and cross-site requests: only the page itself may use the server."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.node, node_url = serve(Upstream, "node")
+        cfg = {"sources": ["node"], "defaultSource": "node", "testnets": [], "explorers": {}}
+        cls.app, cls.url = serve(server.make_handler({"node": node_url}, {}, cfg))
+        cls.open_app, cls.open_url = serve(server.make_handler({"node": node_url}, {}, cfg, allowed_hosts={"*"}))
+
+    def setUp(self):
+        Upstream.hits.clear()
+
+    def test_foreign_host_refused(self):
+        for path in ("/config.json", f"/api/node/address/{ADDR}/txs", "/"):
+            code, _, _ = get(self.url + path, {"X-Orange-Dots": "1", "Host": "attacker.example:8735"})
+            self.assertEqual(code, 421, path)
+        self.assertEqual(Upstream.hits, [])
+
+    def test_local_names_accepted(self):
+        for host in ("127.0.0.1:8735", "localhost:8735", "[::1]:8735", "LOCALHOST"):
+            code, _, _ = get(self.url + "/config.json", {"Host": host})
+            self.assertEqual(code, 200, host)
+
+    def test_any_host_when_allowed(self):
+        code, _, _ = get(self.open_url + "/config.json", {"Host": "umbrel.local:3000"})
+        self.assertEqual(code, 200)
+
+    def test_header_required_for_data(self):
+        for path in (f"/api/node/address/{ADDR}/txs", "/api/node/v1/prices", "/tor-status"):
+            code, _, _ = get(self.url + path, {})
+            self.assertEqual(code, 403, path)
         self.assertEqual(Upstream.hits, [])
 
 

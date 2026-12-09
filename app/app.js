@@ -13,7 +13,7 @@ const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
 };
-const prefs = Object.assign({ lang: guessLang(), network: 'main', source: null, nodeHost: null, nodePort: null, nodeProto: null, elHost: null, elPort: null, elProto: null, elPrices: null, currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
+const prefs = Object.assign({ lang: guessLang(), network: 'main', source: null, tor: false, torPort: null, nodeHost: null, nodePort: null, nodeProto: null, elHost: null, elPort: null, elProto: null, elPrices: null, currency: 'EUR', gap: 20, log: false, unit: 'btc', range: 'all', hidden: false }, store.get(PREFS_KEY, {}));
 const savePrefs = () => store.set(PREFS_KEY, prefs);
 
 // ---------- Server configuration ----------
@@ -23,6 +23,9 @@ let config = { sources: ['public'], defaultSource: 'public', testnets: [], explo
 const isTest = (net) => net !== 'main';
 // Every request goes to this server, which forwards it: /api/<source or test network>/...
 const routeFor = (net, source) => `/api/${isTest(net) ? net : source}`;
+// Routes served by mempool.space (the public source and the test networks).
+const isPublicRoute = (base) => base === '/api/public' || config.testnets.some((n) => base === `/api/${n}`);
+const torOn = () => !!(config.tor && prefs.tor);
 // An Electrum server has no prices: with it, prices and transaction links come from a mempool.
 function electrumPrices() {
   if (config.sources.includes(prefs.elPrices) && prefs.elPrices !== 'electrum') return prefs.elPrices;
@@ -59,6 +62,10 @@ async function getJSON(base, path) {
     let r;
     const headers = { 'X-Orange-Dots': '1' };
     if (base === '/api/node' && nodeTyped()) headers['X-Node-Url'] = nodeUrl();
+    if (torOn() && isPublicRoute(base)) {
+      headers['X-Tor'] = '1';
+      if (prefs.torPort) headers['X-Tor-Port'] = String(prefs.torPort);
+    }
     try { r = await fetch(base + path, { headers }); } catch { throw new Error(t('errNetwork')); }
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1))); continue; }
     if (!r.ok) {
@@ -70,8 +77,14 @@ async function getJSON(base, path) {
   throw new Error(t('err429'));
 }
 
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
 async function txsOf(addr) {
   const base = routeFor(state.network, state.source);
+  // Against mempool.space, a random pause before each address makes the scan look less
+  // like one burst of a single wallet (most useful with Tor, where each address has its
+  // own circuit). Your own node or Electrum server needs no such care.
+  if (isPublicRoute(base)) await sleep(300 + Math.random() * 1700);
   // Your Electrum server, as typed in the page (the server may pin its own instead).
   const q = base === '/api/electrum' && !config.electrum?.fixed ? `?srv=${encodeURIComponent(electrumUrl())}` : '';
   const all = await getJSON(base, `/address/${addr}/txs${q}`);
@@ -84,6 +97,9 @@ async function txsOf(addr) {
   }
   return all;
 }
+
+// Parallel requests: 4 to your own servers, 2 to mempool.space (fewer, spread out).
+const lanes = () => (isPublicRoute(routeFor(state.network, state.source)) ? 2 : 4);
 
 async function pool(items, n, fn) {
   const res = new Array(items.length); let k = 0;
@@ -107,7 +123,7 @@ async function scan(wallets, gap) {
     if (w.addresses) {
       w.addresses.forEach((a) => mine.set(a, w.label));
       status(`${who}${t('scanningAddrs', { n: w.addresses.length })}`, true);
-      take(await pool(w.addresses, 4, txsOf));
+      take(await pool(w.addresses, lanes(), txsOf));
       continue;
     }
     const der = w.deriver;
@@ -118,7 +134,7 @@ async function scan(wallets, gap) {
         const addrs = batch.map((idx) => der.address(c.pos, idx));
         addrs.forEach((a) => { if (!mine.has(a)) mine.set(a, w.label); });
         status(`${who}${t('scanning', { chain: t(c.name), from: i, to: i + gap - 1 })}`, true);
-        const res = await pool(addrs, 4, txsOf);
+        const res = await pool(addrs, lanes(), txsOf);
         res.forEach((list, j) => { if (list.length) lastUsed = batch[j]; });
         take(res);
         i += gap;
@@ -235,6 +251,17 @@ Chart.Interaction.modes.dots = (ch, e) => {
   return [{ element: line[index], datasetIndex: 0, index }];
 };
 
+// Edited prices are saved per currency ("EUR:txid"). Older versions saved bare txids,
+// back when the currency was almost always EUR: those count as EUR.
+function editsFor(cur) {
+  const out = {};
+  for (const [k, v] of Object.entries(store.get(PRICES_KEY, {}))) {
+    const i = k.indexOf(':');
+    if (i < 0 ? cur === 'EUR' : k.slice(0, i) === cur) out[i < 0 ? k : k.slice(i + 1)] = v;
+  }
+  return out;
+}
+
 function status(text, busy = false, error = false) {
   $('status').textContent = text;
   $('status').className = error ? 'error' : '';
@@ -244,7 +271,7 @@ function status(text, busy = false, error = false) {
 function render() {
   if (!state) return;
   const { moves, now } = state;
-  const edits = store.get(PRICES_KEY, {});
+  const edits = editsFor(state.currency);
   const r = compute(moves, edits, now);
   const cls = r.pnl >= 0 ? 'pos' : 'neg';
   const multiple = r.cost > 0 ? `${(r.value / r.cost).toLocaleString(locale(), { maximumFractionDigits: 2 })}×` : '—';
@@ -292,7 +319,9 @@ function renderTable(edits) {
   $('table').querySelectorAll('input[data-tx]').forEach((inp) => inp.addEventListener('change', () => {
     const e = store.get(PRICES_KEY, {});
     const v = inp.value === '' ? NaN : Number(inp.value);
-    if (isNaN(v)) delete e[inp.dataset.tx]; else e[inp.dataset.tx] = v;
+    const key = `${state.currency}:${inp.dataset.tx}`;
+    delete e[inp.dataset.tx]; // older versions saved prices without their currency
+    if (isNaN(v)) delete e[key]; else e[key] = v;
     store.set(PRICES_KEY, e); render();
   }));
 }
@@ -463,6 +492,31 @@ async function loadPrices(moves, exact) {
   return { series, now };
 }
 
+// A new currency only needs new prices: the addresses are not looked up again.
+async function reprice() {
+  if (!state?.moves) return;
+  $('btnAnalyze').disabled = $('btnDemo').disabled = true;
+  try {
+    state.currency = prefs.currency;
+    const { series, now } = await loadPrices(state.moves, !state.demo);
+    Object.assign(state, { series, now });
+    render();
+    status(t('repriced', { cur: state.currency }));
+  } catch (e) {
+    console.error(e);
+    status(e.message || String(e), false, true);
+  } finally {
+    $('btnAnalyze').disabled = $('btnDemo').disabled = false;
+  }
+}
+
+function setCurrency(cur) {
+  prefs.currency = cur; savePrefs();
+  $('currency').value = cur;
+  document.querySelectorAll('[data-cur]').forEach((b) => b.classList.toggle('on', b.dataset.cur === cur));
+  if (state?.moves) reprice();
+}
+
 async function run(demo) {
   $('btnAnalyze').disabled = $('btnDemo').disabled = true;
   $('verify').hidden = true;
@@ -555,7 +609,14 @@ function syncSourceUi() {
   $('sourceHint').textContent = !both ? t('srcHintNodeOnly')
     : el ? t(isTest(prefs.network) ? 'srcHintElectrumTest' : 'srcHintElectrum', { prices: pricesName })
     : prefs.source === 'node' ? t(nodeTyped() ? 'srcHintNodeTyped' : 'srcHintNode', { url: nodeTyped() ? nodeUrl() : config.nodeUrl || '' }) : t('srcHintPublic');
+  const publicNow = prefs.source === 'public' || isTest(prefs.network);
   $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
+  $('publicWarn').textContent = t(torOn() ? 'publicWarnTor' : 'publicWarn');
+  $('torBox').hidden = !(config.tor && publicNow);
+  document.querySelectorAll('[data-conn]').forEach((b) => b.classList.toggle('on', (b.dataset.conn === 'tor') === torOn()));
+  $('torPortBox').hidden = !torOn();
+  $('torPort').value = prefs.torPort || '';
+  $('torHint').hidden = $('torBox').hidden || !torOn();
 }
 
 // Theme: auto (follows the system) → light → dark. The chart re-reads its colours on render.
@@ -605,9 +666,23 @@ function wire() {
   ['nodeHost', 'nodePort', 'nodeProto'].forEach((id) => $(id).addEventListener('change', () => {
     prefs[id] = $(id).value.trim(); savePrefs(); syncSourceUi();
   }));
+  document.querySelectorAll('[data-conn]').forEach((b) => b.addEventListener('click', () => {
+    prefs.tor = b.dataset.conn === 'tor'; savePrefs(); syncSourceUi(); checkTor();
+  }));
+  $('torPort').addEventListener('change', () => {
+    const v = Number($('torPort').value);
+    prefs.torPort = Number.isInteger(v) && v > 0 && v < 65536 ? v : null; savePrefs(); syncSourceUi(); checkTor();
+  });
+  $('btnForget').addEventListener('click', () => {
+    if (!confirm(t('forgetConfirm'))) return;
+    [PREFS_KEY, PRICES_KEY].forEach((k) => { try { localStorage.removeItem(k); } catch {} });
+    location.reload();
+  });
   $('elPrices').addEventListener('change', () => { prefs.elPrices = $('elPrices').value; savePrefs(); syncSourceUi(); });
   $('currency').value = prefs.currency;
-  $('currency').addEventListener('change', () => { prefs.currency = $('currency').value; savePrefs(); if (state) run(state.demo); });
+  $('currency').addEventListener('change', () => setCurrency($('currency').value));
+  document.querySelectorAll('[data-cur]').forEach((b) => b.addEventListener('click', () => setCurrency(b.dataset.cur)));
+  document.querySelectorAll('[data-cur]').forEach((b) => b.classList.toggle('on', b.dataset.cur === prefs.currency));
   $('gap').value = prefs.gap;
   $('gap').addEventListener('change', () => { prefs.gap = Math.max(5, Math.min(200, Number($('gap').value) || 20)); $('gap').value = prefs.gap; savePrefs(); });
   document.querySelectorAll('[data-lang]').forEach((b) => b.addEventListener('click', () => { prefs.lang = b.dataset.lang; savePrefs(); applyLang(); }));
@@ -625,6 +700,18 @@ function wire() {
   });
 }
 
+// Tells whether a Tor SOCKS proxy is running, before any request needs it.
+async function checkTor() {
+  if (!torOn()) return;
+  $('torHint').textContent = t('torChecking');
+  try {
+    const headers = { 'X-Orange-Dots': '1' };
+    if (prefs.torPort) headers['X-Tor-Port'] = String(prefs.torPort);
+    const r = await (await fetch('/tor-status', { headers })).json();
+    $('torHint').textContent = r.ok ? t('torOk', { proxy: r.proxy }) : t('torMissing');
+  } catch { $('torHint').textContent = t('torMissing'); }
+}
+
 async function init() {
   try {
     const r = await fetch('config.json');
@@ -635,6 +722,7 @@ async function init() {
   setSource(prefs.source || config.defaultSource);
   setNetwork(prefs.network);
   applyLang();
+  checkTor();
 }
 
 init();

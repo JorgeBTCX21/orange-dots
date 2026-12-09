@@ -110,6 +110,14 @@ td a { color: var(--blue); }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tag.in { color: var(--orange); } }
 
 footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 28px; }
+.linkbtn { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.connbox { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; font-size: 14px; }
+.connbox label { margin: 0; display: inline; }
+#torPortBox { display: inline-flex; align-items: center; gap: 8px; }
+#torPortBox[hidden] { display: none; }
+.connbox input { width: 110px; margin: 0; }
+.check { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; cursor: pointer; }
+.check input { width: auto; margin: 0; }
 
 @media (max-width: 1000px) {
   .kpi { grid-column: span 2; }

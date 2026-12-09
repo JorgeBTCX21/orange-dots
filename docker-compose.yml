@@ -14,3 +14,5 @@ services:
       ELECTRUM_URL: ${ELECTRUM_URL:-tcp://umbrel.local:50001}
       NODE_URL: ${NODE_URL:-http://umbrel.local:3006}
       NODE_EXPLORER_URL: ${NODE_EXPLORER_URL:-}
+      # Empty = only http://localhost / 127.0.0.1 may open the app (blocks DNS rebinding).
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}

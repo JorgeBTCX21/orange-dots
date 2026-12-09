@@ -7,13 +7,18 @@ RUN npm install --no-audit --no-fund && mkdir -p app && node build.mjs
 # Stage 2: tiny runtime (Python standard library only).
 FROM python:3.12-alpine
 WORKDIR /srv
-COPY server.py electrum.py ./
+COPY server.py electrum.py tor.py ./
 COPY app ./app
 COPY --from=vendor /build/app/vendor ./app/vendor
 
 # Defaults = desktop behaviour (mempool.space, your node or your Electrum server).
 # The Umbrel package sets SOURCES=node.
+# ALLOWED_HOSTS=*: on Umbrel the page arrives as umbrel.local, its IP or its Tailscale name,
+# behind Umbrel's own login proxy. The standalone docker-compose.yml sets it back to local names.
+# TOR=false: there is no Tor proxy inside the container (set TOR=auto and TOR_PROXY to use one).
 ENV HOST=0.0.0.0 \
+    ALLOWED_HOSTS=* \
+    TOR=false \
     PORT=8735 \
     SOURCES=public,node,electrum \
     ELECTRUM_URL=tcp://umbrel.local:50001 \

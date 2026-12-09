@@ -10,6 +10,8 @@ on:
 permissions:
   contents: read
   packages: write
+  id-token: write       # build provenance (Sigstore)
+  attestations: write   # verifiable with: gh attestation verify oci://ghcr.io/jorgebtcx21/orange-dots:<version> --repo JorgeBTCX21/orange-dots
 
 jobs:
   build:
@@ -38,5 +40,11 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/jorgebtcx21/orange-dots  # registry names must be lowercase
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
       - name: Digest for umbrel docker-compose.yml
         run: echo "Pin the Umbrel package to @${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
