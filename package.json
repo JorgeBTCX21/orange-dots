@@ -1,6 +1,6 @@
 {
   "name": "orange-dots",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "description": "Every bitcoin entry on the price chart, with your cost basis",
   "license": "MIT",
