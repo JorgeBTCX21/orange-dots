@@ -3,10 +3,18 @@
   --blue: #1f3fbf; --blue-soft: rgba(31, 63, 191, .09); --orange: #f7931a; --red: #d6455b; --green: #13a36b;
   --chip: #eef1f8;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
+/* Theme: automatic (follows the system), or forced with <html data-theme="light|dark">. */
+:root { color-scheme: light; }
+:root[data-theme="dark"] {
     --bg: #0a1024; --card: #111a34; --text: #e8ecf8; --muted: #9aa6c6; --line: #222e56;
     --blue: #7b9bff; --blue-soft: rgba(123, 155, 255, .11); --chip: #1a2548;
+    color-scheme: dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0a1024; --card: #111a34; --text: #e8ecf8; --muted: #9aa6c6; --line: #222e56;
+    --blue: #7b9bff; --blue-soft: rgba(123, 155, 255, .11); --chip: #1a2548;
+    color-scheme: dark;
   }
 }
 * { box-sizing: border-box; }
@@ -23,7 +31,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 20px 16px 48px; }
 label { font-weight: 600; font-size: 14px; display: block; margin-bottom: 6px; }
 textarea, input, select { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
 textarea:focus, input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--orange) 60%, transparent); outline-offset: 1px; }
-textarea { min-height: 88px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; resize: vertical; }
+textarea { min-height: 110px; font-family: ui-monospace, Consolas, monospace; font-size: 13px; resize: vertical; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-top: 12px; }
 .hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
 details { margin-top: 14px; }
@@ -98,7 +106,8 @@ td a { color: var(--blue); }
 .tag { font-size: 12px; font-weight: 700; padding: 2px 9px; border-radius: 99px; }
 .tag.in { background: rgba(247, 147, 26, .15); color: #b8650a; }
 .tag.out { background: rgba(214, 69, 91, .12); color: var(--red); }
-@media (prefers-color-scheme: dark) { .tag.in { color: var(--orange); } }
+:root[data-theme="dark"] .tag.in { color: var(--orange); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .tag.in { color: var(--orange); } }
 
 footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 28px; }
 
@@ -113,3 +122,8 @@ footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 2
   .kpi.hero .num { font-size: 26px; }
   .canvas { height: 340px; }
 }
+
+.topright { display: flex; gap: 8px; align-items: center; }
+#btnTheme { background: var(--chip); color: var(--muted); }
+#btnTheme:hover { color: var(--text); }
+td.who { text-align: left; color: var(--muted); }

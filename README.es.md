@@ -37,5 +37,7 @@ En Sparrow, crea una wallet en Testnet4 o Signet (también multifirma), pide mon
 - **Entrada:** transacción que suma sats a la wallet. Su precio es el del bloque en que llegó.
 - **Salida:** transacción que resta sats. Reduce el saldo a precio medio.
 - Si compraste en un exchange antes de retirar, corrige el precio en la tabla. Para regalos o minería, pon 0.
+- **Varias carteras en una gráfica:** pon un descriptor, una xpub o una dirección suelta por línea, con nombre si quieres (`Ahorro: wsh(...)`). Todo se suma en una sola cartera; los envíos entre tus propias carteras solo cuentan la comisión, y cada punto indica de qué cartera es.
+- **Modo claro y oscuro:** sigue al sistema, o elige uno con el botón de la barra superior.
 
 El resto de la documentación (Docker, variables, Umbrel, limitaciones) está en el [README en inglés](README.md).

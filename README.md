@@ -19,12 +19,14 @@ Paste an output descriptor or an xpub (multisig included) and Orange Dots draws 
 ## Features
 
 - **Descriptors and multisig:** `wsh(sortedmulti(...))`, `sh(wsh(...))`, `multi`, `wpkh`, `sh(wpkh)`, `pkh` and `tr` (key path). Sparrow-style `/<0;1>/*` multipath, key origins and checksums are accepted. A bare `xpub`/`ypub`/`zpub` works too.
+- **Several wallets on one chart:** paste one descriptor, xpub or single address per line, optionally named (`Savings: wsh(...)`). Everything adds up into one portfolio; transfers between your own wallets only count their fee, and each dot shows which wallet it belongs to. Loose addresses (or `bitcoin:` URIs) are grouped together.
 - **Cost basis from the chain:** each incoming transaction is priced at its block time with the mempool's price data. Exits reduce your balance at average cost.
 - **A card for every dot:** hover to see the date and amount, and click to pin a card with the timestamp, block, amount, price, return and a link to the transaction on mempool.space or on your node, whichever you connected to.
 - **Correct it by hand:** bought on an exchange days before withdrawing? Type your real price. Gifts or mining? Use 0. Edits stay in your browser.
 - **Testnet for practice:** testnet4, signet and testnet3. A `tpub`/`vpub` switches the network automatically.
 - **Privacy mode:** hide every amount and keep the percentages, ideal for screenshots.
-- **Extras:** log scale, 1Y/3Y/5Y/All ranges, BTC/sats toggle, CSV export, English/Spanish, light and dark themes, a demo mode.
+- **Extras:** log scale, 1Y/3Y/5Y/All ranges, BTC/sats toggle, CSV export, English/Spanish, a demo mode.
+- **Light and dark mode:** follows your system, or pick one with the button in the top bar.
 
 ## Privacy model
 

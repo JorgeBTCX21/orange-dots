@@ -7,6 +7,7 @@
 <meta name="description" content="Every bitcoin entry on the price chart, with your cost basis">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <!-- Fonts are bundled by the build (vendor/fonts.css); without it, system fonts are used. -->
+<script src="theme.js"></script>
 <link rel="stylesheet" href="vendor/fonts.css">
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -17,8 +18,11 @@
     <span>Orange Dots</span>
     <span id="netBadge" class="netbadge" hidden></span>
   </div>
-  <div class="seg" role="group" aria-label="Language">
-    <button data-lang="es">ES</button><button data-lang="en">EN</button>
+  <div class="topright">
+    <button id="btnTheme" class="chip icon" type="button"></button>
+    <div class="seg" role="group" aria-label="Language">
+      <button data-lang="es">ES</button><button data-lang="en">EN</button>
+    </div>
   </div>
 </header>
 

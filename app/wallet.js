@@ -78,26 +78,97 @@ function parseExpr(s) {
   }
 }
 
-export function isBareKey(text) {
-  const s = text.trim();
-  return /^[xyztuv]pub/.test(s) && !s.includes('(');
-}
+const BARE = /^[xyztuvYZUV]pub[1-9A-HJ-NP-Za-km-z]{100,}$/;
 
-export function defaultTypeFor(text) {
-  const p = text.trim().slice(0, 4);
-  return p === 'ypub' || p === 'upub' ? 'sh-wpkh' : 'wpkh';
-}
+// ypub/upub and zpub/vpub say their address type; xpub/tpub need the user's choice.
+const typeOfPrefix = (s) => ({ y: 'sh-wpkh', u: 'sh-wpkh', z: 'wpkh', v: 'wpkh' }[s[0]] || null);
 
 export function parseInput(text, bareType) {
   const s = text.replace(/\s+/g, '').replace(/#[a-z0-9]{8}$/, '');
   if (!s) throw new Error(t('errNoInput'));
-  if (/^[xyztuvYZUV]pub[1-9A-HJ-NP-Za-km-z]{100,}$/.test(s)) {
+  if (BARE.test(s)) {
     if (/^[YZUV]pub/.test(s)) throw new Error(t('errYZpub'));
     const key = parseKey(s);
-    if (bareType === 'sh-wpkh') return { f: 'sh', child: { f: 'wpkh', key } };
-    return { f: bareType, key };
+    const type = typeOfPrefix(s) || bareType;
+    if (type === 'sh-wpkh') return { f: 'sh', child: { f: 'wpkh', key } };
+    return { f: type, key };
   }
   return parseExpr(s);
+}
+
+// ---------- Several wallets in one box ----------
+// One entry per line: a descriptor, an xpub or a single address, optionally with a name
+// ("Savings: wsh(...)"). A descriptor may span several lines while its brackets are open.
+
+function entries(text) {
+  const out = []; let buf = '', depth = 0, line = 0, start = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    line++;
+    const s = raw.trim();
+    if (!s && !buf) continue;
+    if (!buf) start = line;
+    buf += s;
+    for (const c of s) { if ('(['.includes(c)) depth++; else if (')]'.includes(c)) depth--; }
+    if (depth <= 0) { out.push({ text: buf, line: start }); buf = ''; depth = 0; }
+  }
+  if (buf) out.push({ text: buf, line: start });
+  return out;
+}
+
+function splitLabel(s) {
+  s = s.replace(/^bitcoin:/i, '');
+  const m = s.match(/^([^:()[\]]{1,40}):\s*(.+)$/);
+  if (!m) return { label: null, body: s };
+  return /^bitcoin$/i.test(m[1].trim()) ? { label: null, body: m[2] } : { label: m[1].trim(), body: m[2].replace(/^bitcoin:/i, '') };
+}
+
+const BECH32 = /^(bc1|tb1)[a-z0-9]{8,87}$/i;
+const BASE58 = /^[13mn2][1-9A-HJ-NP-Za-km-z]{25,34}$/;
+
+function parseAddress(s) {
+  let a = s.replace(/\?.*$/, '');
+  if (BECH32.test(a)) a = a.toLowerCase();
+  else if (!BASE58.test(a)) return null;
+  for (const [net, testnet] of [[btc.NETWORK, false], [btc.TEST_NETWORK, true]]) {
+    try { btc.Address(net).decode(a); return { address: a, testnet }; } catch {}
+  }
+  throw new Error(t('errAddress', { a: a.slice(0, 14) }));
+}
+
+/** Lines with an xpub/tpub whose address type the user has to pick. */
+export function needsType(text) {
+  return entries(text).some((e) => { const b = splitLabel(e.text).body.replace(/\s+/g, ''); return /^[xt]pub/.test(b) && BARE.test(b); });
+}
+
+/**
+ * Parses the whole box into wallets: { label, testnet, deriver } for keys and
+ * { label, testnet, addresses } for loose addresses (grouped by name).
+ */
+export function parseWallets(text, bareType) {
+  const list = entries(text);
+  if (!list.length) throw new Error(t('errNoInput'));
+  const wallets = [], groups = new Map();
+  let nKeys = 0;
+  for (const e of list) {
+    const { label, body } = splitLabel(e.text);
+    try {
+      const addr = parseAddress(body.replace(/\s+/g, ''));
+      if (addr) {
+        const name = label || t('looseAddrs');
+        let g = groups.get(name);
+        if (!g) { g = { label: name, testnet: addr.testnet, addresses: [] }; groups.set(name, g); wallets.push(g); }
+        if (g.testnet !== addr.testnet) throw new Error(t('errMixedNets'));
+        if (!g.addresses.includes(addr.address)) g.addresses.push(addr.address);
+        continue;
+      }
+      const der = makeDeriver(parseInput(body, bareType));
+      wallets.push({ label: label || t('keyN', { n: ++nKeys }), testnet: der.testnet, deriver: der });
+    } catch (err) {
+      throw new Error(list.length > 1 ? t('errLine', { n: e.line, msg: err.message }) : err.message);
+    }
+  }
+  if (wallets.some((w) => w.testnet !== wallets[0].testnet)) throw new Error(t('errMixedNets'));
+  return wallets;
 }
 
 const keysOf = (n) => (n.key ? [n.key] : n.keys ? n.keys : keysOf(n.child));

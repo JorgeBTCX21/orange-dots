@@ -1,5 +1,5 @@
 import { t, setLang, locale, guessLang } from './i18n.js';
-import { parseInput, makeDeriver, isBareKey, defaultTypeFor } from './wallet.js';
+import { parseWallets, needsType } from './wallet.js';
 import { Chart } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
@@ -65,21 +65,36 @@ async function pool(items, n, fn) {
   return res;
 }
 
-async function scan(der, gap) {
-  const mine = new Set(); const txs = new Map(); let used = 0;
-  for (const c of der.chains) {
-    let lastUsed = -1, i = 0;
-    while (i <= lastUsed + gap) {
-      const batch = Array.from({ length: gap }, (_, j) => i + j);
-      const addrs = batch.map((idx) => der.address(c.pos, idx));
-      addrs.forEach((a) => mine.add(a));
-      status(t('scanning', { chain: t(c.name), from: i, to: i + gap - 1 }), true);
-      const res = await pool(addrs, 4, txsOf);
-      res.forEach((list, j) => {
-        if (list.length) { lastUsed = batch[j]; used++; }
-        list.forEach((x) => txs.set(x.txid, x));
-      });
-      i += gap;
+// Every wallet adds its addresses to one shared set, so a transfer between two of your
+// wallets counts only its fee, and the same transaction is never counted twice.
+async function scan(wallets, gap) {
+  const mine = new Map(); const txs = new Map(); let used = 0;
+  const many = wallets.length > 1;
+  const take = (res) => res.forEach((list) => {
+    if (list.length) used++;
+    list.forEach((x) => txs.set(x.txid, x));
+  });
+  for (const w of wallets) {
+    const who = many ? `${w.label} · ` : '';
+    if (w.addresses) {
+      w.addresses.forEach((a) => mine.set(a, w.label));
+      status(`${who}${t('scanningAddrs', { n: w.addresses.length })}`, true);
+      take(await pool(w.addresses, 4, txsOf));
+      continue;
+    }
+    const der = w.deriver;
+    for (const c of der.chains) {
+      let lastUsed = -1, i = 0;
+      while (i <= lastUsed + gap) {
+        const batch = Array.from({ length: gap }, (_, j) => i + j);
+        const addrs = batch.map((idx) => der.address(c.pos, idx));
+        addrs.forEach((a) => { if (!mine.has(a)) mine.set(a, w.label); });
+        status(`${who}${t('scanning', { chain: t(c.name), from: i, to: i + gap - 1 })}`, true);
+        const res = await pool(addrs, 4, txsOf);
+        res.forEach((list, j) => { if (list.length) lastUsed = batch[j]; });
+        take(res);
+        i += gap;
+      }
     }
   }
   return { mine, txs: [...txs.values()], used };
@@ -109,9 +124,13 @@ function interpolate(series, ts) {
 function toMoves(txs, mine) {
   const now = Math.floor(Date.now() / 1000);
   return txs.map((x) => {
-    const inSum = x.vout.filter((o) => mine.has(o.scriptpubkey_address)).reduce((s, o) => s + o.value, 0);
-    const outSum = x.vin.filter((v) => v.prevout && mine.has(v.prevout.scriptpubkey_address)).reduce((s, v) => s + v.prevout.value, 0);
-    return { txid: x.txid, t: x.status.block_time || now, height: x.status.block_height ?? null, pending: !x.status.confirmed, net: inSum - outSum };
+    const outs = x.vout.filter((o) => mine.has(o.scriptpubkey_address));
+    const ins = x.vin.filter((v) => v.prevout && mine.has(v.prevout.scriptpubkey_address));
+    const inSum = outs.reduce((s, o) => s + o.value, 0);
+    const outSum = ins.reduce((s, v) => s + v.prevout.value, 0);
+    // Which of your wallets the transaction touched (shown when there are several).
+    const who = [...new Set([...ins.map((v) => mine.get(v.prevout.scriptpubkey_address)), ...outs.map((o) => mine.get(o.scriptpubkey_address))])];
+    return { txid: x.txid, t: x.status.block_time || now, height: x.status.block_height ?? null, pending: !x.status.confirmed, net: inSum - outSum, who };
   }).filter((m) => m.net !== 0).sort((a, b) => a.t - b.t);
 }
 
@@ -224,7 +243,8 @@ function render() {
 
 function renderTable(edits) {
   const { moves, now, currency } = state;
-  $('table').innerHTML = `<thead><tr><th>${t('thDate')}</th><th>${t('thType')}</th><th>${t('thAmount')}</th><th>${t('thPrice')} (${currency})</th><th>${t('thValue')}</th><th>${t('thResult')}</th><th>${t('thTx')}</th></tr></thead><tbody>` +
+  const many = state.wallets.length > 1;
+  $('table').innerHTML = `<thead><tr><th>${t('thDate')}</th><th>${t('thType')}</th>${many ? `<th>${t('thWallet')}</th>` : ''}<th>${t('thAmount')}</th><th>${t('thPrice')} (${currency})</th><th>${t('thValue')}</th><th>${t('thResult')}</th><th>${t('thTx')}</th></tr></thead><tbody>` +
     [...moves].reverse().map((m) => {
       const b = Math.abs(m.net) / SAT;
       const entry = m.net > 0;
@@ -234,6 +254,7 @@ function renderTable(edits) {
       return `<tr>
         <td>${dateTime(m.t)}${m.pending ? ` · <em>${t('pending')}</em>` : ''}</td>
         <td><span class="tag ${entry ? 'in' : 'out'}">${entry ? t('in') : t('out')}</span></td>
+        ${many ? `<td class="who">${esc((m.who || []).join(' → '))}</td>` : ''}
         <td>${amount(b, entry ? '' : '−')}</td>
         <td>${entry ? `<input data-tx="${m.txid}" class="${edited ? 'edited' : ''}" type="number" min="0" step="1" value="${Math.round(m.used)}" title="${esc(t('marketPrice', { p: marketMoney(m.price) }))}">` : marketMoney(m.price)}</td>
         <td>${money(b * now)}</td>
@@ -262,6 +283,7 @@ function showPin(m, x, y) {
     <span class="tag ${entry ? 'in' : 'out'}">${entry ? t('in') : t('out')}</span>
     <dl>
       <dt>${t('pinDate')}</dt><dd>${dateTime(m.t)}</dd>
+      ${state.wallets.length > 1 ? `<dt>${t('pinWallet')}</dt><dd>${esc((m.who || []).join(' → '))}</dd>` : ''}
       <dt>${t('pinBlock')}</dt><dd>${m.pending ? t('pinPending') : m.height != null ? m.height.toLocaleString(locale()) : '—'}</dd>
       <dt>${t('pinAmount')}</dt><dd>${amount(b, entry ? '' : '−')}</dd>
       <dt>${t('pinPrice')}</dt><dd>${marketMoney(price)}</dd>
@@ -342,8 +364,9 @@ function renderChart(r) {
             const m = it.raw.m;
             if (!m) return `${t('tipPrice')}: ${marketMoney(it.parsed.y)}`;
             const b = Math.abs(m.net) / SAT;
-            if (m.net < 0) return [`${t('tipExit')}: ${amount(b, '−')}`, `${t('tipPrice')}: ${marketMoney(m.price)}`];
-            return [`${t('tipEntry')}: ${amount(b)}`, `${t('tipPrice')}: ${marketMoney(m.used)}`, `${t('tipToday')}: ${pct(m.used > 0 ? (now / m.used - 1) * 100 : null)}`];
+            const w = state.wallets.length > 1 && m.who?.length ? [`${t('pinWallet')}: ${m.who.join(' → ')}`] : [];
+            if (m.net < 0) return [...w, `${t('tipExit')}: ${amount(b, '−')}`, `${t('tipPrice')}: ${marketMoney(m.price)}`];
+            return [...w, `${t('tipEntry')}: ${amount(b)}`, `${t('tipPrice')}: ${marketMoney(m.used)}`, `${t('tipToday')}: ${pct(m.used > 0 ? (now / m.used - 1) * 100 : null)}`];
           },
           footer: (its) => (its.some((it) => it.raw.m) ? t('tipClick') : ''),
         },
@@ -357,10 +380,10 @@ function renderChart(r) {
 function exportCsv() {
   if (!state) return;
   const { moves, now, currency } = state;
-  const rows = [['date', 'block', 'type', 'btc', `price_${currency}`, `cost_${currency}`, `value_now_${currency}`, 'return_pct', 'txid']];
+  const rows = [['date', 'block', 'type', 'btc', `price_${currency}`, `cost_${currency}`, `value_now_${currency}`, 'return_pct', 'wallet', 'txid']];
   for (const m of moves) {
     const b = m.net / SAT, price = m.net > 0 ? m.used : m.price;
-    rows.push([new Date(m.t * 1000).toISOString(), m.height ?? '', m.net > 0 ? 'in' : 'out', b.toFixed(8), price.toFixed(2), (Math.abs(b) * price).toFixed(2), (Math.abs(b) * now).toFixed(2), m.net > 0 && price > 0 ? ((now / price - 1) * 100).toFixed(2) : '', m.txid]);
+    rows.push([new Date(m.t * 1000).toISOString(), m.height ?? '', m.net > 0 ? 'in' : 'out', b.toFixed(8), price.toFixed(2), (Math.abs(b) * price).toFixed(2), (Math.abs(b) * now).toFixed(2), m.net > 0 && price > 0 ? ((now / price - 1) * 100).toFixed(2) : '', `"${(m.who || []).join(' > ').replace(/"/g, '""')}"`, m.txid]);
   }
   const blob = new Blob([rows.map((r) => r.join(',')).join('\n')], { type: 'text/csv' });
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${t('csvName')}-${new Date().toISOString().slice(0, 10)}.csv` });
@@ -394,33 +417,41 @@ async function run(demo) {
   hidePin();
   try {
     if (!location.protocol.startsWith('http')) throw new Error(t('errFile'));
-    state = { currency: prefs.currency, demo, network: prefs.network, source: prefs.source };
+    state = { currency: prefs.currency, demo, network: prefs.network, source: prefs.source, wallets: [] };
     let moves, used = 0;
     if (demo) {
       moves = demoMoves();
       $('verify').innerHTML = t('demoNotice');
       $('verify').hidden = false;
     } else {
-      const der = makeDeriver(parseInput($('desc').value, $('type').value));
-      const notes = der.notices.map((n) => t(n));
-      // The key prefix (xpub vs tpub/vpub…) tells which kind of network the wallet lives on.
-      if (der.testnet !== isTest(prefs.network)) {
-        setNetwork(der.testnet ? (config.testnets[0] || 'testnet4') : 'main');
+      const wallets = parseWallets($('desc').value, $('type').value);
+      const testnet = wallets[0].testnet;
+      const notes = [...new Set(wallets.flatMap((w) => w.deriver?.notices || []))].map((n) => t(n));
+      // The key or address prefix (xpub vs tpub/vpub, bc1 vs tb1…) tells which kind of network it lives on.
+      if (testnet !== isTest(prefs.network)) {
+        setNetwork(testnet ? (config.testnets[0] || 'testnet4') : 'main');
         state.network = prefs.network;
-        notes.push(t('netSwitched', { kind: t(der.testnet ? 'kindTest' : 'kindMain'), net: $('network').selectedOptions[0].textContent }));
+        notes.push(t('netSwitched', { kind: t(testnet ? 'kindTest' : 'kindMain'), net: $('network').selectedOptions[0].textContent }));
       }
-      $('verify').innerHTML = `${t('firstAddr', { addr: esc(der.address(0, 0)) })}<br>${t('firstAddrHint')}` + notes.map((n) => `<br>${esc(n)}`).join('');
+      const many = wallets.length > 1;
+      const lines = wallets.map((w) => {
+        const name = many ? `${esc(w.label)}: ` : '';
+        return w.deriver ? name + t('firstAddr', { addr: esc(w.deriver.address(0, 0)) }) : name + esc(t(w.addresses.length === 1 ? 'nAddrs1' : 'nAddrs', { n: w.addresses.length }));
+      });
+      const anyKey = wallets.some((w) => w.deriver);
+      $('verify').innerHTML = lines.join('<br>') + (anyKey ? `<br>${t('firstAddrHint')}` : '') + notes.map((n) => `<br>${esc(n)}`).join('');
       $('verify').hidden = false;
-      const res = await scan(der, prefs.gap);
+      const res = await scan(wallets, prefs.gap);
       moves = toMoves(res.txs, res.mine);
       used = res.used;
+      state.wallets = wallets.map((w) => w.label);
       if (!moves.length) throw new Error(t('errNoMoves'));
     }
     const { series, now } = await loadPrices(moves, !demo);
     Object.assign(state, { moves, series, now });
     $('results').hidden = false;
     render();
-    status(demo ? t('demoNotice') : t('done', { addrs: used, moves: moves.length }));
+    status(demo ? t('demoNotice') : (state.wallets.length > 1 ? `${t('nWallets', { n: state.wallets.length })} · ` : '') + t('done', { addrs: used, moves: moves.length }));
     $('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (e) {
     console.error(e);
@@ -431,10 +462,9 @@ async function run(demo) {
 }
 
 // ---------- Wiring ----------
+// The address type is only asked for xpub/tpub lines; the other prefixes already say it.
 function syncBareType() {
-  const bare = isBareKey($('desc').value);
-  $('typeBox').hidden = !bare;
-  if (bare) $('type').value = defaultTypeFor($('desc').value);
+  $('typeBox').hidden = !needsType($('desc').value);
 }
 
 function setNetwork(net) {
@@ -467,8 +497,26 @@ function syncSourceUi() {
   $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
 }
 
+// Theme: auto (follows the system) → light → dark. The chart re-reads its colours on render.
+const THEME_ICONS = {
+  auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
+  light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  dark: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+};
+function applyTheme() {
+  const mode = ['light', 'dark'].includes(prefs.theme) ? prefs.theme : 'auto';
+  if (mode === 'auto') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = mode;
+  const label = t({ auto: 'themeAuto', light: 'themeLight', dark: 'themeDark' }[mode]);
+  $('btnTheme').innerHTML = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${THEME_ICONS[mode]}</svg>`;
+  $('btnTheme').title = label;
+  $('btnTheme').setAttribute('aria-label', label);
+  render();
+}
+
 function applyLang() {
   setLang(prefs.lang);
+  applyTheme();
   document.querySelectorAll('[data-lang]').forEach((b) => b.classList.toggle('on', b.dataset.lang === prefs.lang));
   syncSourceUi();
   render();
@@ -493,6 +541,10 @@ function wire() {
   $('btnCsv').addEventListener('click', exportCsv);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePin(); });
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+  $('btnTheme').addEventListener('click', () => {
+    prefs.theme = { auto: 'light', light: 'dark', dark: 'auto' }[prefs.theme] || 'light';
+    savePrefs(); applyTheme();
+  });
 }
 
 async function init() {
