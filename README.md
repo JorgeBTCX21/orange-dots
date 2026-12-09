@@ -91,7 +91,7 @@ NODE_URL=http://192.168.1.50:3006 docker compose up -d
 
 ## Umbrel
 
-Install it from the community app store [JorgeCrego/orange-dots-umbrel-app-store](https://github.com/JorgeCrego/orange-dots-umbrel-app-store): in umbrelOS, open *App Store → ⋯ → Community App Stores*, paste that URL and install **Orange Dots**. It needs the Mempool app.
+Install it from the community app store [JorgeBTCX21/orange-dots-umbrel-app-store](https://github.com/JorgeBTCX21/orange-dots-umbrel-app-store): in umbrelOS, open *App Store → ⋯ → Community App Stores*, paste that URL and install **Orange Dots**. It needs the Mempool app.
 
 On Umbrel the app runs with `SOURCES=node`, reaching the Mempool app through `$APP_MEMPOOL_IP:$APP_MEMPOOL_PORT`. The public source is disabled, so addresses never leave your node. Test networks still use mempool.space (worthless coins); the store's compose sets `TESTNETS`, change it to `"false"` to turn them off.
 
