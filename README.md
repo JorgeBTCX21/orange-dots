@@ -49,7 +49,7 @@ Download the file for your system from the [Releases](../../releases) page. The 
 | System | File | How to open |
 |---|---|---|
 | Windows | `orange-dots-windows-x64.exe` | Double-click. SmartScreen may warn because the build is unsigned: *More info → Run anyway*. |
-| macOS (Apple Silicon / Intel) | `orange-dots-macos-arm64` / `orange-dots-macos-x64` | `chmod +x` the file, then right-click → *Open* the first time (Gatekeeper, unsigned build). |
+| macOS (Intel and Apple Silicon) | `orange-dots-macos-x64` | `chmod +x` the file, then right-click → *Open* the first time (Gatekeeper, unsigned build). On Apple Silicon it runs through Rosetta 2. |
 | Linux | `orange-dots-linux-x64` | `chmod +x orange-dots-linux-x64 && ./orange-dots-linux-x64` |
 
 A small terminal window runs the local server and your browser opens <http://127.0.0.1:8735>. Close that window to quit.
@@ -112,7 +112,7 @@ git tag v0.1.0 && git push --tags
 
 The tag triggers two GitHub Actions workflows:
 - **Docker image:** builds a multi-arch image (amd64 + arm64) and publishes it to `ghcr.io/<owner>/orange-dots`.
-- **Desktop builds:** builds standalone executables for Windows, macOS (arm64 and x64) and Linux, and attaches them to a **draft** release, which you review and publish by hand.
+- **Desktop builds:** builds standalone executables for Windows, macOS (x64, also runs on Apple Silicon) and Linux, and attaches them to a **draft** release, which you review and publish by hand.
 
 ## How it works
 

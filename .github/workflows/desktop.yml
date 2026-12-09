@@ -23,9 +23,9 @@ jobs:
           - os: windows-latest
             asset: orange-dots-windows-x64.exe
             sep: ";"
-          - os: macos-latest
-            asset: orange-dots-macos-arm64
-            sep: ":"
+          # The Intel build also runs on Apple Silicon through Rosetta 2. A native
+          # arm64 build (macos-latest) is left out because GitHub's arm64 runners
+          # can stay queued for hours and block the release.
           - os: macos-15-intel
             asset: orange-dots-macos-x64
             sep: ":"

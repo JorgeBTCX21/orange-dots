@@ -15,7 +15,7 @@ Pegas un descriptor o una xpub, también de multifirma, y Orange Dots dibuja el 
 
 ## Arranque rápido (escritorio: Windows, macOS y Linux)
 
-- **Sin instalar nada:** descarga el ejecutable de tu sistema desde *Releases* (Windows `.exe`, macOS arm64/x64, Linux).
+- **Sin instalar nada:** descarga el ejecutable de tu sistema desde *Releases* (Windows `.exe`, macOS, Linux).
 - **Con Python 3:**
   - Windows: doble clic en `start.bat`.
   - macOS: doble clic en `start.command`.
