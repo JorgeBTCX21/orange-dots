@@ -2,6 +2,7 @@ import { t, setLang, locale, guessLang } from './i18n.js';
 import { parseWallets, needsType } from './wallet.js';
 import { Chart } from './lib.js';
 import { SAT, compute, toMoves, validTxs } from './accounting.js';
+import { hostOf, whereIs } from './hosts.js';
 
 const $ = (id) => document.getElementById(id);
 const DAY = 86400;
@@ -19,15 +20,21 @@ const savePrefs = () => store.set(PREFS_KEY, prefs);
 // ---------- Server configuration ----------
 // sources: which mainnet backends this install allows ("public" = mempool.space, "node" = your
 // own mempool, "electrum" = your own Fulcrum/Electrs for addresses, with a mempool for prices).
-let config = { sources: ['public'], defaultSource: 'public', testnets: [], explorers: {}, nodeUrl: null, electrum: null };
+// Empty until the server answers: without its configuration nothing can be looked up (see init).
+let config = { sources: [], defaultSource: null, testnets: [], explorers: {}, nodeUrl: null, electrum: null };
 const isTest = (net) => net !== 'main';
 // Every request goes to this server, which forwards it: /api/<source or test network>/...
 const routeFor = (net, source) => `/api/${isTest(net) ? net : source}`;
 // Routes served by mempool.space (the public source and the test networks).
 const isPublicRoute = (base) => base === '/api/public' || config.testnets.some((n) => base === `/api/${n}`);
-const torOn = () => !!(config.torAlways || (config.tor && prefs.tor));
+// Where a search goes is fixed when it starts: a change in the form (Tor to direct, another node)
+// must not send the remaining addresses somewhere else.
+let frozen = null;
+const freeze = () => ({ tor: torOn(), torPort: prefs.torPort, node: nodeUrl(), electrum: electrumUrl(), prices: electrumPrices() });
+const torOn = () => (frozen ? frozen.tor : !!(config.torAlways || (config.tor && prefs.tor)));
 // An Electrum server has no prices: with it, prices and transaction links come from a mempool.
 function electrumPrices() {
+  if (frozen) return frozen.prices;
   if (config.sources.includes(prefs.elPrices) && prefs.elPrices !== 'electrum') return prefs.elPrices;
   return config.sources.includes('node') ? 'node' : 'public';
 }
@@ -35,12 +42,14 @@ const mempoolOf = (source) => (source === 'electrum' ? electrumPrices() : source
 // Prices always come from the selected mainnet mempool (test coins have no price of their own).
 const priceRoute = (source) => `/api/${mempoolOf(source)}`;
 function electrumUrl() {
+  if (frozen) return frozen.electrum;
   let host = $('elHost').value.trim() || 'umbrel.local';
   if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
   return `${$('elProto').value}://${host}:${Number($('elPort').value) || 50001}`;
 }
 // Your mempool as typed in the page (e.g. its Tailscale IP), unless the server pins its own.
 function nodeUrl() {
+  if (frozen) return frozen.node;
   let host = $('nodeHost').value.trim() || 'umbrel.local';
   if (host.includes(':') && !host.startsWith('[')) host = `[${host}]`;
   return `${$('nodeProto').value}://${host}:${Number($('nodePort').value) || 3006}`;
@@ -53,24 +62,60 @@ function explorerBase(net, source) {
   if (url === 'auto') url = `${location.protocol}//${location.hostname}:3006`;
   return url.replace(/\/$/, '');
 }
+// The servers that will see your addresses, and the mempool that only gives prices (it sees the
+// times of your transactions). Used to warn when one of them is not on your network.
+function ownServers(source = prefs.source) {
+  const node = nodeTyped() ? nodeUrl() : config.nodeUrl;
+  const addresses = source === 'electrum' ? (config.electrum?.fixed ? config.electrum.url : electrumUrl()) : source === 'node' ? node : null;
+  const prices = source === 'electrum' && electrumPrices() === 'node' ? node : null;
+  return { addresses: addresses && hostOf(addresses), prices: prices && hostOf(prices) };
+}
+const isOutside = (host) => host != null && whereIs(host) === 'outside';
+// What somebody else will see with these settings: shown in the page, and asked before a pasted
+// key switches to them.
+function warnings(network = prefs.network, source = prefs.source) {
+  if (isTest(network)) return []; // the test banner says it
+  if (source === 'public') return [t(torOn() ? 'publicWarnTor' : 'publicWarn', { n: prefs.gap })];
+  const own = ownServers(source);
+  return [
+    isOutside(own.addresses) && t('outsideWarn', { host: own.addresses, n: prefs.gap }),
+    isOutside(own.prices) && t('outsidePricesWarn', { host: own.prices }),
+    source === 'electrum' && electrumPrices() === 'public' && t(torOn() ? 'pricesWarnTor' : 'pricesWarn'),
+  ].filter(Boolean);
+}
 const txUrl = (txid) => `${explorerBase(state.network, state.source)}/tx/${txid}`;
+// The same transaction on mempool.space's .onion, or null when the link opens your own node or
+// Tor is not in use. A normal link would open in the normal browser and show your IP.
+function onionTxUrl(txid) {
+  const key = isTest(state.network) ? state.network : mempoolOf(state.source);
+  const base = torOn() && config.onionExplorers?.[key];
+  return base ? `${base}/tx/${txid}` : null;
+}
+// With Tor, a button that asks first (no address to open by accident, not even with a middle click).
+const txLink = (txid, cls, html) => (onionTxUrl(txid)
+  ? `<button type="button" class="${cls}" data-txlink="${txid}">${html}</button>`
+  : `<a class="${cls}" href="${txUrl(txid)}" target="_blank" rel="noopener noreferrer">${html}</a>`);
 const whereLabel = () => (isTest(state.network) ? `mempool.space (${state.network})` : mempoolOf(state.source) === 'node' ? t('whereNode') : 'mempool.space');
 
 // ---------- Network ----------
-async function getJSON(base, path) {
+async function getJSON(base, path, signal = abort?.signal) {
   for (let attempt = 0; attempt < 4; attempt++) {
     let r;
     const headers = { 'X-Orange-Dots': '1' };
     if (base === '/api/node' && nodeTyped()) headers['X-Node-Url'] = nodeUrl();
+    // The server only connects to your own network, unless the page has warned about this one.
+    const own = { '/api/node': nodeTyped() ? nodeUrl() : config.nodeUrl, '/api/electrum': config.electrum?.fixed ? config.electrum.url : electrumUrl() }[base];
+    if (own && isOutside(hostOf(own))) headers['X-Outside'] = '1';
     if (torOn() && isPublicRoute(base) && !config.torAlways) {
       headers['X-Tor'] = '1';
-      if (prefs.torPort) headers['X-Tor-Port'] = String(prefs.torPort);
+      const port = frozen ? frozen.torPort : prefs.torPort;
+      if (port) headers['X-Tor-Port'] = String(port);
     }
-    try { r = await fetch(base + path, { headers, signal: abort?.signal }); } catch { throw new Error(t(cancelled() ? 'cancelled' : 'errNetwork')); }
+    try { r = await fetch(base + path, { headers, signal }); } catch { throw new Error(t(signal?.aborted ? 'cancelled' : 'errNetwork')); }
     if (r.status === 401) { location.href = '/login.html'; throw new Error(t('errLogin')); } // session expired
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1500 * (attempt + 1))); continue; }
     if (!r.ok) {
-      const msg = (await r.text()).slice(0, 160);
+      const msg = (await r.text()).slice(0, 320);
       throw new Error(base === '/api/electrum' ? t('errElectrum', { msg }) : t('errHttp', { code: r.status, msg }));
     }
     return r.json();
@@ -83,7 +128,9 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const setOn = (el, on) => { el.classList.toggle('on', !!on); el.setAttribute('aria-pressed', on ? 'true' : 'false'); };
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-// The scan in progress can be cancelled: every request carries this signal.
+// The scan in progress can be cancelled: every request carries this signal, taken when its scan
+// began. It is also aborted when the scan ends for any other reason (see busy), so an address
+// still waiting can never go out later, with the settings of the next search.
 let abort = null;
 const cancelled = () => !!abort?.signal.aborted;
 
@@ -92,11 +139,13 @@ async function txsOf(addr) {
   // Against mempool.space, a random pause before each address makes the scan look less
   // like one burst of a single wallet (most useful with Tor, where each address has its
   // own circuit). Your own node or Electrum server needs no such care.
+  const signal = abort?.signal;
   if (isPublicRoute(base)) await sleep(300 + Math.random() * 1700);
+  if (signal?.aborted) throw new Error(t('cancelled'));
   // Your Electrum server, as typed in the page (the server may pin its own instead).
   const q = base === '/api/electrum' && !config.electrum?.fixed ? `?srv=${encodeURIComponent(electrumUrl())}` : '';
   const page = async (path) => {
-    const list = await getJSON(base, `/address/${addr}/txs${path}${q}`);
+    const list = await getJSON(base, `/address/${addr}/txs${path}${q}`, signal);
     if (!validTxs(list)) throw new Error(t('errBadData'));
     return list;
   };
@@ -124,14 +173,15 @@ function isPaced() {
 
 // onDone(n) is called after each item, unless another one has already failed.
 async function pool(items, n, fn, onDone) {
+  const signal = abort?.signal;
   const res = new Array(items.length); let k = 0, done = 0, failed = false;
   await Promise.all(Array.from({ length: n }, async () => {
     while (k < items.length && !failed) {
-      if (cancelled()) throw new Error(t('cancelled'));
+      if (signal?.aborted) throw new Error(t('cancelled'));
       const i = k++;
       try { res[i] = await fn(items[i], i); } catch (e) { failed = true; throw e; }
       done++;
-      if (onDone && !failed && !cancelled()) onDone(done);
+      if (onDone && !failed && !signal?.aborted) onDone(done);
     }
   }));
   return res;
@@ -315,7 +365,7 @@ function renderTable(edits) {
       const entry = m.net > 0;
       const edited = entry && edits[m.txid] != null;
       const p = entry && m.used > 0 ? (now / m.used - 1) * 100 : null;
-      const tx = state.demo ? '<span class="muted">demo</span>' : `<a class="txlink" href="${txUrl(m.txid)}" target="_blank" rel="noopener noreferrer">${esc(t('openOn', { where: whereLabel() }))} <code>${m.txid.slice(0, 8)}…</code></a>`;
+      const tx = state.demo ? '<span class="muted">demo</span>' : txLink(m.txid, 'txlink', `${esc(t('openOn', { where: whereLabel() }))} <code>${m.txid.slice(0, 8)}…</code>`);
       return `<tr>
         <td>${dateTime(m.t)}${m.pending ? ` · <em>${t('pending')}</em>` : ''}</td>
         <td><span class="tag ${entry ? 'in' : 'out'}">${entry ? t('in') : t('out')}</span></td>
@@ -343,7 +393,7 @@ function showPin(m, x, y) {
   const b = Math.abs(m.net) / SAT;
   const price = entry ? m.used : m.price;
   const ret = entry && price > 0 ? (state.now / price - 1) * 100 : null;
-  const link = state.demo ? '' : `<a class="go" href="${txUrl(m.txid)}" target="_blank" rel="noopener noreferrer">${esc(t('openOn', { where: whereLabel() }))}</a><code>${m.txid}</code>`;
+  const link = state.demo ? '' : `${txLink(m.txid, 'go', esc(t('openOn', { where: whereLabel() })))}<code>${m.txid}</code>`;
   const pin = $('pin');
   pin.innerHTML = `
     <button class="x" aria-label="${t('close')}">×</button>
@@ -490,14 +540,23 @@ async function loadPrices(moves, exact, cur) {
   const [series, nowP] = await Promise.all([priceHistory(cur).catch(() => []), getJSON(priceRoute(state.source), '/v1/prices')]);
   const now = nowP[cur];
   if (!(now > 0)) throw new Error(t('errNoPrices'));
-  let done = 0;
-  const prices = await pool(moves, 3, async (m) => {
+  // Moves of the same block share their time, so each time is asked for only once.
+  const hits = new Map();
+  if (exact) {
+    const count = new Map(); let done = 0;
+    for (const m of moves) if (!m.pending) count.set(m.t, (count.get(m.t) || 0) + 1);
+    const total = moves.filter((m) => !m.pending).length;
+    await pool([...count.keys()], 3, async (ts) => {
+      hits.set(ts, await priceAt(cur, ts).catch(() => null));
+      if (cancelled()) throw new Error(t('cancelled'));
+      status(t('pricing', { n: done += count.get(ts), total }), true);
+    });
+  }
+  const prices = moves.map((m) => {
     if (m.pending) return now;
     // The mempool returns the closest point at or before the block. If it is more than two
     // hours away (sparse old data), interpolate between the neighbours on both sides instead.
-    const hit = exact ? await priceAt(cur, m.t).catch(() => null) : null;
-    if (cancelled()) throw new Error(t('cancelled'));
-    if (exact) status(t('pricing', { n: ++done, total: moves.length }), true);
+    const hit = hits.get(m.t);
     if (hit && (Math.abs(hit.t - m.t) <= 2 * 3600 || series.length < 2)) return hit.p;
     return interpolate(series, m.t) ?? hit?.p ?? null;
   });
@@ -514,6 +573,10 @@ function setPrices(moves, currency, { prices, series, now }) {
 
 // While a scan runs: Analyze, Demo and the currency are disabled and Cancel is shown.
 function busy(on) {
+  if (!on) abort?.abort(); // whatever is still waiting dies with its search
+  frozen = on ? freeze() : null;
+  $('sourceBox').inert = on;
+  $('network').disabled = on;
   $('currency').disabled = on;
   document.querySelectorAll('[data-cur]').forEach((b) => { b.disabled = on; });
   $('btnAnalyze').disabled = $('btnDemo').disabled = on;
@@ -581,6 +644,13 @@ async function run(demo) {
       const notes = [...new Set(wallets.flatMap((w) => w.deriver?.notices || []))].map((n) => t(n));
       // The key or address prefix (xpub vs tpub/vpub, bc1 vs tb1…) tells which kind of network it lives on.
       if (testnet !== isTest(prefs.network)) {
+        // The switch may send the addresses somewhere you did not choose: ask before.
+        const kind = t(testnet ? 'kindTest' : 'kindMain');
+        const seen = testnet ? (prefs.source === 'public' ? [] : [t('switchTest', { how: t(torOn() ? 'switchTor' : 'switchDirect') })]) : warnings('main');
+        if (seen.length && !confirm([t('switchNet', { kind }), ...seen, t('switchGo')].join('\n\n'))) {
+          abort.abort();
+          throw new Error(t('cancelled'));
+        }
         setNetwork(testnet ? (config.testnets[0] || 'testnet4') : 'main');
         state.network = prefs.network;
         notes.push(t('netSwitched', { kind: t(testnet ? 'kindTest' : 'kindMain'), net: $('network').selectedOptions[0].textContent }));
@@ -633,9 +703,18 @@ function setNetwork(net) {
 }
 
 function setSource(src) {
+  if (frozen) return;
   if (!config.sources.includes(src)) src = config.defaultSource;
   prefs.source = src; savePrefs();
+  sourceChanged();
+}
+
+// The results on screen follow the chosen source too: new prices (another currency) and links
+// never go to the one used before.
+function sourceChanged() {
+  if (state && !frozen) state.source = prefs.source;
   syncSourceUi();
+  render();
 }
 
 function syncSourceUi() {
@@ -653,13 +732,21 @@ function syncSourceUi() {
   document.querySelectorAll('#elPrices option').forEach((o) => { o.hidden = !config.sources.includes(o.value); });
   $('elPrices').value = electrumPrices();
   const pricesName = electrumPrices() === 'node' ? t('pricesFromNode') : 'mempool.space';
-  $('sourceHint').textContent = !both ? t('srcHintNodeOnly')
-    : el ? (isTest(prefs.network) ? t('srcHintElectrumTest', { prices: pricesName })
-      : `${t('srcHintElectrum', { prices: pricesName })} ${t(electrumPrices() === 'node' ? 'srcHintElPricesNode' : 'srcHintElPricesPublic')}`)
-    : prefs.source === 'node' ? t(nodeTyped() ? 'srcHintNodeTyped' : 'srcHintNode', { url: nodeTyped() ? nodeUrl() : config.nodeUrl || '' }) : t('srcHintPublic');
-  const publicNow = prefs.source === 'public' || isTest(prefs.network);
-  $('publicWarn').hidden = !(prefs.source === 'public' && !isTest(prefs.network));
-  $('publicWarn').textContent = t(torOn() ? 'publicWarnTor' : 'publicWarn');
+  const test = isTest(prefs.network);
+  const own = ownServers();
+  const at = [own.addresses, own.prices].filter((h) => h != null).map(whereIs);
+  // "Nothing leaves your network" is only said when every server in use is on it.
+  const stays = at.every((w) => w === 'local') ? 'staysHome' : at.includes('onion') ? 'viaOnion' : null;
+  const tail = (key) => (key ? ` ${t(key)}` : '');
+  $('sourceHint').textContent = prefs.source === 'public' ? t('srcHintPublic')
+    : test ? t(el ? 'srcHintElectrumTest' : 'srcHintNodeTest')
+    : el ? t('srcHintElectrum', { prices: pricesName }) + tail(electrumPrices() === 'node' && stays) + tail($('elProto').value === 'ssl' && 'sslNote')
+    : !both ? t('srcHintNodeOnly') + tail(stays)
+    : t('srcHintNode', { url: nodeTyped() ? nodeUrl() : config.nodeUrl || '' }) + tail(stays) + tail(nodeTyped() && stays === 'staysHome' && 'srcHintTailscale');
+  const publicNow = prefs.source === 'public' || test || (el && electrumPrices() === 'public');
+  const warning = warnings().join('\n\n');
+  $('publicWarn').hidden = !warning;
+  $('publicWarn').textContent = warning;
   $('torBox').hidden = !(config.tor && publicNow) || !!config.torAlways;
   document.querySelectorAll('[data-conn]').forEach((b) => setOn(b, (b.dataset.conn === 'tor') === torOn()));
   $('torPortBox').hidden = !torOn();
@@ -716,34 +803,36 @@ function wire() {
   $('elHost').value = (!fixed && prefs.elHost) || (def[2] || '').replace(/^\[|\]$/g, '');
   $('elPort').value = (!fixed && prefs.elPort) || def[3] || '';
   ['elHost', 'elPort', 'elProto'].forEach((id) => $(id).addEventListener('change', () => {
-    prefs[id] = $(id).value.trim(); savePrefs();
+    prefs[id] = $(id).value.trim(); savePrefs(); sourceChanged();
   }));
+  ['elHost', 'nodeHost'].forEach((id) => $(id).addEventListener('input', syncSourceUi)); // warn while typing
   const nd = (config.nodeUrl || '').match(/^(https?):\/\/([^/]+?)(?::(\d+))?\/?$/) || [];
   $('nodeProto').value = prefs.nodeProto || nd[1] || 'http';
   $('nodeHost').value = prefs.nodeHost || (nd[2] || '').replace(/^\[|\]$/g, '');
   $('nodePort').value = prefs.nodePort || nd[3] || (nd[1] === 'https' ? '443' : nd[1] ? '80' : '');
   ['nodeHost', 'nodePort', 'nodeProto'].forEach((id) => $(id).addEventListener('change', () => {
-    prefs[id] = $(id).value.trim(); savePrefs(); syncSourceUi();
+    prefs[id] = $(id).value.trim(); savePrefs(); sourceChanged();
   }));
   document.querySelectorAll('[data-conn]').forEach((b) => b.addEventListener('click', () => {
-    prefs.tor = b.dataset.conn === 'tor'; savePrefs(); syncSourceUi(); checkTor();
+    prefs.tor = b.dataset.conn === 'tor'; savePrefs(); syncSourceUi(); checkTor(); render();
   }));
   $('torPort').addEventListener('change', () => {
     const v = Number($('torPort').value);
     prefs.torPort = Number.isInteger(v) && v > 0 && v < 65536 ? v : null; savePrefs(); syncSourceUi(); checkTor();
   });
-  $('btnForget').addEventListener('click', () => {
+  $('btnForget').addEventListener('click', async () => {
     if (!confirm(t('forgetConfirm'))) return;
+    try { await post('/forget'); } catch {} // and what the local server keeps in memory
     [PREFS_KEY, PRICES_KEY].forEach((k) => { try { localStorage.removeItem(k); } catch {} });
     location.reload();
   });
-  $('elPrices').addEventListener('change', () => { prefs.elPrices = $('elPrices').value; savePrefs(); syncSourceUi(); });
+  $('elPrices').addEventListener('change', () => { prefs.elPrices = $('elPrices').value; savePrefs(); sourceChanged(); });
   $('currency').value = prefs.currency;
   $('currency').addEventListener('change', () => setCurrency($('currency').value));
   document.querySelectorAll('[data-cur]').forEach((b) => b.addEventListener('click', () => setCurrency(b.dataset.cur)));
   document.querySelectorAll('[data-cur]').forEach((b) => setOn(b, b.dataset.cur === prefs.currency));
   $('gap').value = prefs.gap;
-  $('gap').addEventListener('change', () => { prefs.gap = Math.max(5, Math.min(200, Number($('gap').value) || 20)); $('gap').value = prefs.gap; savePrefs(); syncAdvanced(); });
+  $('gap').addEventListener('change', () => { prefs.gap = Math.max(5, Math.min(200, Number($('gap').value) || 20)); $('gap').value = prefs.gap; savePrefs(); syncAdvanced(); syncSourceUi(); });
   document.querySelectorAll('[data-lang]').forEach((b) => b.addEventListener('click', () => { prefs.lang = b.dataset.lang; savePrefs(); applyLang(); }));
   document.querySelectorAll('[data-range]').forEach((b) => b.addEventListener('click', () => { prefs.range = b.dataset.range; savePrefs(); hidePin(); render(); }));
   $('btnLog').addEventListener('click', () => { prefs.log = !prefs.log; savePrefs(); hidePin(); render(); });
@@ -757,6 +846,34 @@ function wire() {
     prefs.theme = { auto: 'light', light: 'dark', dark: 'auto' }[prefs.theme] || 'light';
     savePrefs(); applyTheme();
   });
+}
+
+// Links to mempool.space while using Tor: copy the .onion address, or open it normally knowingly.
+function askLink(txid) {
+  $('linkOnion').value = onionTxUrl(txid);
+  $('linkOpen').href = txUrl(txid);
+  $('linkCopied').textContent = '';
+  $('linkDialog').showModal();
+}
+
+async function copyOnion() {
+  const box = $('linkOnion');
+  let ok = false;
+  try { await navigator.clipboard.writeText(box.value); ok = true; } catch { // plain http (Umbrel): no clipboard API
+    box.focus(); box.select();
+    try { ok = document.execCommand('copy'); } catch {}
+  }
+  $('linkCopied').textContent = t(ok ? 'linkCopied' : 'linkCopyByHand');
+}
+
+function wireLinks() {
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest?.('[data-txlink]');
+    if (b) askLink(b.dataset.txlink);
+  });
+  $('linkCopy').addEventListener('click', copyOnion);
+  $('linkOpen').addEventListener('click', () => $('linkDialog').close());
+  $('linkClose').addEventListener('click', () => $('linkDialog').close());
 }
 
 // Tells whether a Tor SOCKS proxy is running, before any request needs it.
@@ -821,14 +938,30 @@ function wireAuth() {
   $('btnLogout').addEventListener('click', async () => { try { await post('/auth/logout'); } catch {} location.href = '/login.html'; });
 }
 
+async function loadConfig() {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await sleep(1000);
+    try {
+      const r = await fetch('config.json');
+      if (r.status === 401) { location.href = '/login.html'; return false; }
+      if (r.ok) { config = Object.assign(config, await r.json()); return true; }
+    } catch {}
+  }
+  return false;
+}
+
 async function init() {
-  try {
-    const r = await fetch('config.json');
-    if (r.ok) config = Object.assign(config, await r.json());
-  } catch {}
+  // Without the configuration the page does not know which sources there are. It stops here,
+  // with your choice untouched, instead of falling back to a public one.
+  if (!await loadConfig()) {
+    setLang(prefs.lang);
+    $('btnAnalyze').disabled = $('btnDemo').disabled = $('sourceBox').inert = true;
+    return status(t(location.protocol.startsWith('http') ? 'errConfig' : 'errFile'), false, true);
+  }
   document.querySelectorAll('#network option').forEach((o) => { o.hidden = o.value !== 'main' && !config.testnets.includes(o.value); });
   wire();
   wireAuth();
+  wireLinks();
   loadAuth();
   setSource(prefs.source || config.defaultSource);
   setNetwork(prefs.network);

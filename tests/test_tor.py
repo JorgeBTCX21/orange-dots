@@ -8,7 +8,9 @@ import socket
 import socketserver
 import sys
 import threading
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -24,6 +26,7 @@ class FakeSocks(socketserver.BaseRequestHandler):
     the fake mempool, whatever host was asked for."""
     seen = []
     target = None
+    broken = []  # what the next connections do instead: "hang", "cut" or "refuse"
 
     def handle(self):
         s = self.request
@@ -40,6 +43,17 @@ class FakeSocks(socketserver.BaseRequestHandler):
         host = s.recv(s.recv(1)[0]).decode()
         port = int.from_bytes(s.recv(2), "big")
         FakeSocks.seen.append((user, host, port))
+        fault = FakeSocks.broken.pop(0) if FakeSocks.broken else None
+        if fault == "refuse":  # Tor: host unreachable
+            return s.sendall(b"\x05\x04\x00\x01\x00\x00\x00\x00\x00\x00")
+        if fault:
+            s.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+            s.recv(65536)  # the request gets in, the answer never (fully) comes out
+            if fault == "cut":
+                s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n[")
+            else:
+                time.sleep(1.5)
+            return None
         s.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
         up = socket.create_connection(FakeSocks.target)
         s.settimeout(5)
@@ -117,12 +131,76 @@ class ThroughTor(unittest.TestCase):
         self.assertIn(b"Tor", body)
         self.assertEqual(FakeSocks.seen, [])
 
+    def test_onion_servers_in_any_spelling(self):
+        # Missing one would hand the name to the normal DNS, outside Tor.
+        cfg = {"sources": ["node", "electrum"], "defaultSource": "node", "testnets": [], "explorers": {}}
+        app, url = serve(server.make_handler({"node": "http://umbrel.local"}, {}, cfg, {"url": "", "fixed": False},
+                                             True, tor_cfg={"proxy": None}))
+        self.addCleanup(app.server_close)
+        self.addCleanup(app.shutdown)
+        with mock.patch.object(server.direct, "get_node") as direct_node,                 mock.patch.object(server.electrum, "address_txs", wraps=server.electrum.address_txs) as el,                 mock.patch.object(tor, "WAITS", (1,)):
+            for host in ("abcd.onion", "ABCD.ONION", "abcd.onion.", "Abcd.Onion."):
+                FakeSocks.seen.clear()
+                code, _, _ = get(f"{url}/api/node/address/{ADDR}/txs",
+                                 {**self.hdr(self.socks_port), "X-Node-Url": f"http://{host}:80"})
+                self.assertEqual((code, FakeSocks.seen[0][1:]), (200, ("abcd.onion", 80)), host)
+                FakeSocks.seen.clear()
+                get(f"{url}/api/electrum/address/{ADDR}/txs?srv=tcp://{host}:50001", self.hdr(self.socks_port))
+                self.assertEqual(FakeSocks.seen[0][1:], ("abcd.onion", 50001), host)
+                self.assertEqual(len(el.call_args.args), 3, host)  # with a connect through Tor
+            direct_node.assert_not_called()
+
     def test_status(self):
         code, _, body = get(f"{self.url}/tor-status", self.hdr(self.socks_port))
         self.assertEqual(code, 200)
         self.assertIn(b'"ok": true', body)
         code, _, body = get(f"{self.url}/tor-status", self.hdr(free_port()))
         self.assertIn(b'"ok": false', body)
+
+    def scan(self, addr, *broken):
+        """(code, body, circuits used) of one lookup while Tor misbehaves as told."""
+        tor._moved.clear()
+        FakeSocks.broken[:] = broken
+        with mock.patch.object(tor, "WAITS", (0.4, 0.4, 0.4)):
+            code, _, body = get(f"{self.url}/api/public/address/{addr}/txs", self.hdr(self.socks_port))
+        return code, body, [u for u, _, _ in FakeSocks.seen]
+
+    def test_retries_on_a_new_circuit(self):
+        for fault in ("hang", "cut", "refuse"):
+            with self.subTest(fault):
+                FakeSocks.seen.clear()
+                code, _, users = self.scan(ADDR, fault)
+                self.assertEqual(code, 200)
+                self.assertEqual(len(set(users)), 2)
+                self.assertEqual({h for _, h, _ in FakeSocks.seen}, {tor.MEMPOOL_ONION.split("//")[1]})
+
+    def test_stays_on_the_circuit_that_worked(self):
+        _, _, users = self.scan(ADDR, "hang")
+        get(f"{self.url}/api/public/address/{ADDR}/txs", self.hdr(self.socks_port))
+        get(f"{self.url}/api/public/address/{ADDR2}/txs", self.hdr(self.socks_port))
+        again, other = (u for u, _, _ in FakeSocks.seen[2:])
+        self.assertEqual(again, users[1])
+        self.assertNotIn(other, users)  # still one circuit per address
+
+    def test_gives_up_after_three_circuits(self):
+        code, body, users = self.scan(ADDR, "hang", "cut", "hang", "hang")
+        self.assertEqual(code, 502)
+        self.assertIn(b"Tor", body)
+        self.assertEqual(len(set(users)), 3)
+        self.assertEqual(len(users), 3)
+        self.assertEqual(Upstream.hits, [])  # nothing reached it any other way
+        FakeSocks.broken.clear()
+
+    def test_no_retry_when_tor_is_gone(self):
+        calls = []
+
+        def attempt(key, wait):
+            calls.append(key)
+            return tor.connect(("127.0.0.1", free_port()), "example.onion", 80, key, 3)
+
+        with self.assertRaises(tor.ProxyDown):
+            tor.retrying(attempt, ADDR)
+        self.assertEqual(len(calls), 1)
 
     def test_bad_port(self):
         code, _, _ = get(f"{self.url}/api/public/v1/prices", self.hdr("99999"))

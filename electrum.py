@@ -17,6 +17,8 @@ import threading
 import time
 from collections import OrderedDict
 
+import home
+
 URL = re.compile(r"^(tcp|ssl)://([A-Za-z0-9.\-]{1,253}|\[[0-9A-Fa-f:]{2,45}\]):(\d{1,5})$")
 BATCH = 50  # requests sent at once before reading the answers
 
@@ -183,6 +185,10 @@ class _LRU:
     def __init__(self, size):
         self.size, self.d, self.lock = size, OrderedDict(), threading.Lock()
 
+    def clear(self):
+        with self.lock:
+            self.d.clear()
+
     def get(self, k):
         with self.lock:
             v = self.d.get(k)
@@ -206,13 +212,17 @@ TIMES = _LRU(200000)
 
 # ---------- Protocol ----------
 class Client:
-    def __init__(self, url, timeout=60, connect=None):
-        """connect(host, port) -> socket, to go through Tor; plain TCP otherwise."""
+    def __init__(self, url, timeout=60, connect=None, outside=False):
+        """connect(host, port) -> socket, to go through Tor; plain TCP otherwise, and only to your
+        own network unless outside (the page warned about that server)."""
         m = URL.match(url)
         if not m:
             raise ElectrumError("Electrum server must look like tcp://host:port or ssl://host:port")
         scheme, host, port = m[1], m[2].strip("[]"), int(m[3])
-        sock = connect(host, port) if connect else socket.create_connection((host, port), timeout=timeout)
+        if connect:
+            sock = connect(host, port)
+        else:
+            sock = (socket.create_connection if outside else home.connect)((host, port), timeout=timeout)
         if scheme == "ssl":
             # Personal servers (Fulcrum, Electrs behind a proxy) use self-signed certificates.
             ctx = ssl.create_default_context()
@@ -290,22 +300,22 @@ IDLE_MAX = 4        # per server: the page sends at most 4 addresses at a time
 IDLE_SECONDS = 60   # servers may drop quiet connections; older ones are not reused
 
 
-def _acquire(url):
+def _acquire(url, outside=False):
     """(client, reused) for url: an idle connection if a recent one is open, else a new one."""
     now = time.monotonic()
     with _IDLE_LOCK:
-        pool = _IDLE.get(url, [])
+        pool = _IDLE.get((url, outside), [])
         while pool:
             c, since = pool.pop()
             if now - since < IDLE_SECONDS:
                 return c, True
             c.close()
-    return Client(url), False
+    return Client(url, outside=outside), False
 
 
-def _release(url, c):
+def _release(url, c, outside=False):
     with _IDLE_LOCK:
-        pool = _IDLE.setdefault(url, [])
+        pool = _IDLE.setdefault((url, outside), [])
         if len(pool) < IDLE_MAX:
             pool.append((c, time.monotonic()))
             return
@@ -322,6 +332,12 @@ def close_idle():
             c.close()
 
 
+def forget():
+    """Drop the transactions and block times kept in memory."""
+    TXS.clear()
+    TIMES.clear()
+
+
 def _history(c, scripthash):
     hist = c.call("blockchain.scripthash.get_history", [scripthash]) or []
     txids = [h["tx_hash"] for h in hist]
@@ -331,7 +347,7 @@ def _history(c, scripthash):
     return hist
 
 
-def address_txs(url, addr, connect=None):
+def address_txs(url, addr, connect=None, outside=False):
     """Transactions of a mainnet address, in the mempool/Esplora format the app reads."""
     spk = address_to_script(addr)
     scripthash = hashlib.sha256(spk).digest()[::-1].hex()
@@ -340,7 +356,7 @@ def address_txs(url, addr, connect=None):
             hist = _history(c, scripthash)
     else:
         for attempt in (1, 2):
-            c, reused = _acquire(url)
+            c, reused = _acquire(url, outside)
             try:
                 hist = _history(c, scripthash)
             except (OSError, ElectrumError, ValueError):
@@ -348,7 +364,7 @@ def address_txs(url, addr, connect=None):
                 if reused and attempt == 1:
                     continue  # the kept connection had gone stale: retry once on a new one
                 raise
-            _release(url, c)
+            _release(url, c, outside)
             break
     out = []
     for h in hist:

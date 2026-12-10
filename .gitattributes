@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.bat text eol=crlf
 *.jpg binary
+# Exactly what build.mjs writes: CI compares it byte by byte.
+app/vendor/** -text linguist-vendored

@@ -1,5 +1,7 @@
 // Bundles the pinned libraries and fonts into app/vendor/ so the app loads nothing from the internet.
-// Run with: npm install && npm run build   (the Docker image and desktop builds do this automatically)
+// The result is kept in the repository, so running from source needs no build and no CDN; CI
+// rebuilds it from the lockfile and fails if a single byte differs. After changing a library:
+// npm ci && npm run build
 import { build } from 'esbuild';
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 

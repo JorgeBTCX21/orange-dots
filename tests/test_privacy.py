@@ -6,6 +6,7 @@ import http.server
 import os
 import re
 import socketserver
+import subprocess
 import sys
 import threading
 import unittest
@@ -100,7 +101,7 @@ class NodeOnlyMode(unittest.TestCase):
         csp = headers.get("Content-Security-Policy", "")
         self.assertIn("connect-src 'self'", csp)
         self.assertIn("form-action 'none'", csp)
-        self.assertNotIn("googleapis", csp)
+        self.assertNotIn("http", csp)
         self.assertEqual(headers.get("Referrer-Policy"), "no-referrer")
 
 
@@ -140,6 +141,60 @@ class TypedNode(unittest.TestCase):
         self.assertEqual(Upstream.hits, [])
 
 
+class Redirecting(http.server.BaseHTTPRequestHandler):
+    target = None
+
+    def do_GET(self):
+        self.send_response(302)
+        self.send_header("Location", Redirecting.target + self.path)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+class StraightToNode(unittest.TestCase):
+    """Requests to your node reach your node and nobody else."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.node, cls.node_url = serve(Upstream, "node")
+        cls.redirecting, cls.redirecting_url = serve(Redirecting)
+        cfg = {"sources": ["node"], "defaultSource": "node", "testnets": [], "explorers": {}}
+        cls.app, cls.url = serve(server.make_handler({"node": cls.node_url}, {}, cfg, None, True))
+
+    def setUp(self):
+        Upstream.hits.clear()
+
+    def ask(self, node):
+        return get(f"{self.url}/api/node/address/{ADDR}/txs", {"X-Orange-Dots": "1", "X-Node-Url": node})
+
+    def test_redirect_to_another_server_refused(self):
+        Redirecting.target = self.node_url.replace("127.0.0.1", "localhost")  # another name, another server
+        code, _, body = self.ask(self.redirecting_url)
+        self.assertEqual(code, 502)
+        self.assertIn(b"redirects to another server", body)
+        self.assertEqual(Upstream.hits, [])
+
+    def test_redirect_within_the_node_followed(self):
+        Redirecting.target = self.node_url
+        code, _, _ = self.ask(self.redirecting_url)
+        self.assertEqual(code, 200)
+        self.assertEqual(Upstream.hits, [("node", f"/api/address/{ADDR}/txs")])
+
+    def test_system_proxy_never_sees_addresses(self):
+        # In a new process: urllib reads the proxy settings only once.
+        proxy, proxy_url = serve(Upstream, "proxy")
+        self.addCleanup(proxy.server_close)
+        self.addCleanup(proxy.shutdown)
+        env = {**os.environ, "http_proxy": proxy_url, "HTTP_PROXY": proxy_url, "no_proxy": "", "NO_PROXY": ""}
+        code = f"import sys; sys.path.insert(0, {ROOT!r}); import direct; print(direct.get_node({self.node_url + '/api/v1/prices'!r})[0])"
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.stdout.strip(), "200", out.stderr)
+        self.assertEqual([h[0] for h in Upstream.hits], ["node"])
+
+
 class LocalOnly(unittest.TestCase):
     """DNS rebinding and cross-site requests: only the page itself may use the server."""
 
@@ -176,12 +231,9 @@ class LocalOnly(unittest.TestCase):
 
 
 class StaticFiles(unittest.TestCase):
-    """The page itself must not reference outside hosts, except the pinned library fallback."""
+    """The page itself must not reference outside hosts: no CDN, no fonts, no images."""
 
     ALLOWED = {
-        "https://cdn.jsdelivr.net/npm/@scure/bip32@1.4.0/+esm",
-        "https://cdn.jsdelivr.net/npm/@scure/btc-signer@1.4.0/+esm",
-        "https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js",
         "http://www.w3.org/2000/svg",
         "http://127.0.0.1:8735",
     }
@@ -197,6 +249,10 @@ class StaticFiles(unittest.TestCase):
             for url in re.findall(r"https?://[^\s'\"`)<>]+", text):
                 url = url.rstrip(".,;")
                 self.assertIn(url, self.ALLOWED, f"{name}: unexpected external URL {url}")
+
+    def test_libraries_in_the_repository(self):
+        for name in ("bip32.js", "btc-signer.js", "chart.umd.js", "fonts.css"):
+            self.assertTrue(os.path.isfile(os.path.join(ROOT, "app", "vendor", name)), name)
 
     def test_descriptor_never_stored(self):
         with open(os.path.join(ROOT, "app", "app.js"), encoding="utf-8") as f:

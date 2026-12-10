@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.4
+
+- **Tor retries:** a request that hangs or breaks on one Tor circuit is tried again on a new one, up to three times, instead of cancelling the whole search after 90 seconds. It never falls back to a direct connection. Also for `.onion` Electrum servers.
+- **Fewer price requests:** moves of the same block share one request instead of asking for the same price again. Searches through Tor finish sooner.
+- **Straight to your node:** requests to your own mempool ignore the system's proxy, which could read every address, and stop if the node redirects to another server.
+- **No false "nothing leaves your network":** if the server you type in *My node* or *Fulcrum / Electrs* does not look like one of your network, the page warns that whoever runs it sees your addresses and your IP. On test networks it now says that addresses go to mempool.space.
+- **Links with Tor:** *View on mempool.space* opens outside Tor and would show your IP next to the transaction. With Tor in use it now asks first and offers the `.onion` address to copy.
+- **Nothing from jsDelivr:** the libraries are in the repository, so running from source no longer downloads them. The executables, Docker and Umbrel already included them.
+- **`.onion` in any spelling:** an Electrum server in capitals, or any server with a final dot, was looked up in the normal DNS. The name leaked, not your addresses.
+- **Keys of another network ask first:** pasting a testnet key with *My node* selected switched to mempool.space without asking.
+- **No silent fallback to mempool.space:** if the page could not read the server's settings it switched from *My node* to mempool.space, and remembered it. Now it stops and says so.
+- **A search keeps the settings it started with:** changing from Tor to direct, or editing the node, no longer applies to the addresses still to be looked up.
+- **No stragglers:** after cancelling a search (or an error), an address still waiting could go out a second later with the settings of the next one, for example without Tor. It is now dropped.
+- **€ / $ follows the chosen source:** after switching to *My node*, changing currency still asked the previous source, with the time of each transaction.
+- **Local names must lead home:** if a DNS sends a name like `node.lan` to the internet, nothing is sent there.
+- **Tor for prices:** *Fulcrum / Electrs* with prices from mempool.space now offers Tor and warns that it sees your IP.
+- Asking for Tor on a server started without it is refused instead of going direct; the public mempool cannot redirect addresses elsewhere; cancelling drops the lookups still waiting; *Erase everything saved* also clears the server's memory; browsers are asked not to translate the page.
+- **PRIVACY.md corrected:** mempool.space does see the next addresses you have not used yet (about 20 receive and 20 change). The page now says so too.
+
 ## 0.1.3
 
 - **mempool.space without stalls:** looking up an xpub on mempool.space with the direct connection could hang for minutes or never finish, because the app went over that service's limit and got blocked. Address lookups now keep to it: the first ones go at once, then one every 3.4 seconds. A wallet that needs 50 lookups takes about 2 minutes. Your own node, Fulcrum and Electrs are not affected and stay fast.

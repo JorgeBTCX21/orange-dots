@@ -27,13 +27,24 @@ Only the page itself can use the local server:
 - **Local names only.** The server answers only when the browser reached it as `127.0.0.1`, `localhost` or `[::1]` (or a name in `ALLOWED_HOSTS`). This blocks *DNS rebinding*, where a website points its own name at `127.0.0.1` to read your configuration or use the server as a relay. The Docker image sets `ALLOWED_HOSTS=*`, because on Umbrel the page arrives as `umbrel.local`, its IP or its Tailscale name, behind Umbrel's login; the standalone `docker-compose.yml` sets it back to local names.
 - **A custom header on every data request.** `/api/…` and `/tor-status` need an `X-Orange-Dots` header, which another website cannot add without a CORS permission the server never grants.
 
+Your own servers are reached straight:
+
+- **No proxy in between.** Requests to your node ignore the proxy configured in the system, which would read every address. Only mempool.space is reached through it.
+- **No redirects elsewhere.** If a mempool, yours or the public one, redirects to another host name, the request stops there.
+- **Local names must lead home.** For a server that looks local, the real IP is checked before connecting: if a DNS sends `umbrel.local` or `node.lan` to the internet, nothing is sent.
+- **A search keeps the settings it started with.** Changing the source, the node or Tor does not redirect addresses already on their way, and cancelling also drops the lookups waiting for their turn.
+- **No configuration, no requests.** If the page cannot read the local server's settings it stops, instead of falling back to a public source.
+- **A server that is not on your network is pointed out.** The page says "nothing leaves your network" only when the name or IP you typed is a local one (private or Tailscale IP, `.local`, `.lan`...). Otherwise it warns that whoever runs that server sees your addresses and your IP.
+- **Keys of another network ask first.** Pasting a testnet key (or a mainnet one) while another network is selected asks before any address goes to mempool.space or to a server outside your network.
+- **SSL certificates of Electrum servers are not checked**, because personal servers use self-signed ones. SSL hides the traffic from onlookers, but not from someone who can impersonate the server on that network. Away from home use Tailscale, which does check who is on the other side. The certificate of an `https://` mempool is always checked.
+
 Nothing else is contacted: no analytics, no telemetry, no update checks, no fonts or images from other sites (fonts are bundled). The server does not log requests.
 
 ## What mempool.space can see, if you choose it
 
 - **Direct connection:** the addresses you look up and your IP. Requests go two at a time with random pauses of 0.3–2 s, but they still come from one IP and share a few kept connections, so it can link them and guess they belong to one wallet. After the first 18, address lookups are spaced 3.4 s apart to respect mempool.space's limit.
-- **Through Tor** (*Connection: Tor* in the page): the requests go to mempool.space's own `.onion` address, each address on its own Tor circuit (a different SOCKS username per address; Tor isolates them by default), with the same random pauses. mempool.space does not see your IP and cannot link the addresses by IP; it can still see the addresses and the timing. Tor must be running: Tor Browser (port 9150), the Tor service (9050) or the port you type. If it is not, nothing is sent: the server never falls back to a direct connection. Your own node and Electrum server are reached directly (they are on your network); a `.onion` mempool or Electrum server always goes through Tor. `TOR=false` hides the option; `TOR_PROXY=host:port` pins the proxy.
-- It never receives the xpub, so it cannot derive addresses you have not used yet.
+- **Through Tor** (*Connection: Tor* in the page): the requests go to mempool.space's own `.onion` address, each address on its own Tor circuit (a different SOCKS username per address; Tor isolates them by default), with the same random pauses. mempool.space does not see your IP and cannot link the addresses by IP; it can still see the addresses and the timing. Tor must be running: Tor Browser (port 9150), the Tor service (9050) or the port you type. If it is not, nothing is sent: the server never falls back to a direct connection. A request that hangs or breaks is tried again on a new Tor circuit, up to three times. Your own node and Electrum server are reached directly (they are on your network); a `.onion` mempool or Electrum server always goes through Tor, however its name is written. Links to transactions open in your normal browser, outside Tor: while Tor is in use they ask first and offer the `.onion` address to copy into Tor Browser. `TOR=false` hides the option; `TOR_PROXY=host:port` pins the proxy.
+- It never receives the xpub, so it cannot derive your addresses on its own. **But it does see some you have not used yet:** to find your transactions the app looks addresses up until it meets a run of unused ones, so the next 20 or so receive addresses and as many change addresses (the *gap limit*) are sent too, up to twice that when the last used one falls late in a batch. Whoever keeps that list could recognise your next transactions on them.
 - For real savings, use **My node**. Use mempool.space for practice or for wallets you don't mind exposing.
 
 ## What is stored on your device
@@ -46,11 +57,13 @@ In the browser's `localStorage`, under the page's address only:
 
 The descriptor field is never saved. Reloading the page empties it. **Erase everything saved in this browser**, at the bottom of the page, removes both keys.
 
+The local server writes nothing about your wallet to disk. With an Electrum server it keeps the transactions it has downloaded in memory, so the next search is faster; they go away when you close it or with *Erase everything saved*.
+
+The page asks the browser not to translate it (`translate="no"`): a built-in translator would send your balances and addresses to its provider.
+
 ## Libraries
 
-The JavaScript libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are bundled at build time (`node build.mjs`) into the desktop executables and the Docker image.
-
-If you run from source **without** building, the page loads the three libraries from jsDelivr with pinned versions. jsDelivr then sees your IP, but it never receives addresses or keys. Only in that case does the policy allow `cdn.jsdelivr.net`, and only for scripts.
+The JavaScript libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are in the repository (`app/vendor`), so the page never loads anything from the internet, not even when you run it from source. They are the output of `node build.mjs` with the exact versions and hashes of `package-lock.json`; CI builds them again on every push and fails if a single byte differs.
 
 ## Password
 
@@ -74,5 +87,5 @@ gh attestation verify oci://ghcr.io/jorgebtcx21/orange-dots:<version> --repo Jor
 
 ## Checking it yourself
 
-- `python -m unittest discover -s tests` runs the privacy tests: node-only mode refuses the public source, unknown endpoints are refused, the CSP is in place, the page contains no outside URLs except the pinned library fallback, foreign host names and requests without the header are refused, and Tor requests use the `.onion` address, one circuit per address, with no direct fallback. CI runs them on every push.
+- `python -m unittest discover -s tests` runs the privacy tests: node-only mode refuses the public source, unknown endpoints are refused, the CSP is in place, requests to your node skip the system's proxy and never follow a redirect to another server, the page contains no outside URLs, foreign host names and requests without the header are refused, and Tor requests use the `.onion` address, one circuit per address, with no direct fallback. CI runs them on every push.
 - Open your browser's developer tools, *Network* tab: every request goes to `127.0.0.1`.

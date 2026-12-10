@@ -39,7 +39,7 @@ Full details, with every network request per mode: [PRIVACY.md](PRIVACY.md).
 - **Node mode:** addresses and prices only travel to your own Mempool instance.
 - The bundled server forwards only an allow-list of read-only endpoints (address history and prices) to the configured sources. It is not an open proxy, it binds to `127.0.0.1` by default, and it only answers pages opened as `localhost` / `127.0.0.1` (no DNS rebinding).
 - A strict Content-Security-Policy only lets the page talk to its own server. No analytics, no telemetry, no outside fonts.
-- The JS libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are bundled into the executables and the Docker image. Running from source without `node build.mjs`, the libraries come from jsDelivr with pinned versions. Either way they never receive addresses.
+- The JS libraries ([@scure/bip32](https://github.com/paulmillr/scure-bip32), [@scure/btc-signer](https://github.com/paulmillr/scure-btc-signer), [Chart.js](https://www.chartjs.org/)) and the fonts are in the repository (`app/vendor`): the page never loads anything from the internet, not even when run from source.
 - Optional password to open the app (**Password** at the bottom of the page, or `APP_PASSWORD`): only a salted hash is stored, and nothing but the login page is served without a session.
 - `python -m unittest discover -s tests` checks all of this; CI runs it on every push.
 
@@ -117,7 +117,7 @@ Test networks use public mempool.space instances: test coins are worthless.
 ## Build and releases
 
 ```sh
-npm ci && npm run build        # optional: bundles the JS libraries into app/vendor/ (offline)
+npm ci && npm run build        # only after changing a library: rebuilds app/vendor/
 git tag v0.1.0 && git push --tags
 ```
 

@@ -17,6 +17,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import home
+
 USER_AGENT = "orange-dots"
 CONNECT_SECONDS = 5  # per IP, TCP and TLS each
 READ_SECONDS = 60
@@ -32,6 +34,10 @@ EVERY_SECONDS = 3.4
 PENALTY = 3          # lookups' worth of extra wait after a 429
 
 
+class Gone(Exception):
+    """The page closed the request (search cancelled): nothing more is sent."""
+
+
 class Pace:
     """Token bucket: `burst` at once, then one every `every` seconds."""
 
@@ -44,11 +50,21 @@ class Pace:
         self.tokens = min(self.burst, self.tokens + (now - self.at) / self.every)
         self.at = now
 
-    def wait(self):
+    def wait(self, alive=None):
+        """Wait for a turn. alive() says whether the page still wants the answer: if it gave up
+        meanwhile, the turn is returned and Gone raised."""
         with self.lock:
             self._refill()
             self.tokens -= 1  # below zero: the turns already given to others come first
             delay = -self.tokens * self.every
+        while alive and delay > 0:
+            if not alive():
+                with self.lock:
+                    self.tokens += 1
+                raise Gone
+            step = min(delay, 0.25)
+            self.sleep(step)
+            delay -= step
         if delay > 0:
             self.sleep(delay)
 
@@ -146,18 +162,72 @@ def _ask(conn, target):
 
 
 def _urllib(url):
-    """One connection per request, following redirects and the system's proxy settings."""
+    """One connection per request, with the system's proxy settings. Redirects are followed only
+    within the same host: the server you chose, and nobody else, gets the address."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=READ_SECONDS) as r:
+        with urllib.request.build_opener(_SameHost).open(req, timeout=READ_SECONDS) as r:
             return r.status, r.read(), r.headers.get("Content-Type", "application/json")
     except urllib.error.HTTPError as e:
         with e:
             return e.code, e.read(), e.headers.get("Content-Type", "text/plain")
 
 
-def get(url):
-    """HTTP(S) GET: (status, body, content type). Raises OSError or HTTPException."""
+class _SameHost(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to the same host name (http to https, a missing slash...)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old, new = (urllib.parse.urlsplit(u).hostname for u in (req.full_url, newurl))
+        if old != new:
+            raise OSError(f"it redirects to another server ({new}), so nothing was sent there")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+class _HomeHTTP(http.client.HTTPConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = home.connect
+
+
+class _HomeHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self._create_connection = home.connect
+
+
+class _HomeHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HomeHTTP, req)
+
+
+class _HomeHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_HomeHTTPS, req)
+
+
+# Your own mempool. The system's proxy settings are ignored on purpose (a proxy would read every
+# address), and so are redirects to other servers.
+_STRAIGHT = (urllib.request.ProxyHandler({}), _SameHost)
+_OUTSIDE = urllib.request.build_opener(*_STRAIGHT)
+_HOME = urllib.request.build_opener(*_STRAIGHT, _HomeHTTPHandler, _HomeHTTPSHandler)
+
+
+def get_node(url, outside=False):
+    """HTTP(S) GET to your own mempool, straight to it: (status, body, content type).
+    outside: it may be on the internet (the page warned about it)."""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with (_OUTSIDE if outside else _HOME).open(req, timeout=READ_SECONDS) as r:
+            return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, e.read(), "text/plain; charset=utf-8"
+    except urllib.error.URLError as e:
+        raise e.reason if isinstance(e.reason, home.NotHome) else e
+
+
+def get(url, alive=None):
+    """HTTP(S) GET: (status, body, content type). Raises OSError, HTTPException or Gone."""
     u = urllib.parse.urlsplit(url)
     if urllib.request.getproxies().get(u.scheme) and not urllib.request.proxy_bypass(u.hostname):
         return _urllib(url)  # this computer reaches the internet through a proxy: respect it
@@ -165,7 +235,7 @@ def get(url):
     target = (u.path or "/") + (f"?{u.query}" if u.query else "")
     paced = u.hostname in PACED_HOSTS and "/address/" in u.path
     if paced:
-        PACE.wait()
+        PACE.wait(alive)
     while True:
         conn = _acquire(key)
         reused = conn is not None

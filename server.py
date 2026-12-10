@@ -41,10 +41,10 @@ import http.server
 import json
 import os
 import re
+import select
+import socket
 import socketserver
 import sys
-import urllib.error
-import urllib.request
 import webbrowser
 
 import auth
@@ -64,13 +64,10 @@ NODE_URL = re.compile(r"^https?://([A-Za-z0-9.\-]{1,253}|\[[0-9A-Fa-f:]{2,45}\])
 
 # Content-Security-Policy: the page may only connect to this server (connect-src 'self'), so
 # neither the descriptor nor any address can be sent anywhere else from the browser.
-# With the vendored build (Docker image, desktop executables) nothing at all is loaded from
-# the internet. Running from source without `npm run build`, jsDelivr is allowed only to load
-# the pinned JS libraries (scripts, never data).
-VENDORED = os.path.isfile(os.path.join(APP_DIR, "vendor", "bip32.js"))
+# Nothing at all is loaded from the internet: the libraries and fonts are in app/vendor.
 CSP = "; ".join([
     "default-src 'self'",
-    "script-src 'self'" + ("" if VENDORED else " https://cdn.jsdelivr.net"),
+    "script-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "font-src 'self'",
     "img-src 'self' data:",
@@ -165,13 +162,17 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                         return self.reply(400, b"Your mempool must look like http://host:port", "text/plain")
                     base = typed.rstrip("/")
                 via_tor = tor_cfg is not None and (tor_cfg.get("always") or self.headers.get("X-Tor") == "1")
+                if tor_cfg is None and self.headers.get("X-Tor") == "1" and m["src"] != "node":
+                    # A page opened before the server was restarted without Tor: never go direct.
+                    return self.reply(502, b"Tor is disabled on this server, so nothing was sent. Reload the page",
+                                      "text/plain")
                 if via_tor and m["src"] in TEST_ONION_PATHS and base.startswith("https://mempool.space"):
                     base = tor.MEMPOOL_ONION + TEST_ONION_PATHS[m["src"]]
                 elif via_tor and m["src"] == "public" and base == "https://mempool.space":
                     base = tor.MEMPOOL_ONION
                 elif via_tor and m["src"] == "node":
                     via_tor = False  # your own mempool is on your network (or a .onion, below)
-                if urllib.parse.urlsplit(base).hostname.endswith(".onion"):
+                if tor.is_onion(urllib.parse.urlsplit(base).hostname):
                     via_tor = True
                 # One circuit per address (the "next page" of the same address reuses it).
                 am = re.match(r"address/([a-zA-Z0-9]+)/", m["rest"])
@@ -229,11 +230,13 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                 return self.reply(400, b"Set your Electrum server as tcp://host:port or ssl://host:port", "text/plain")
             addr = path.split("/")[1]
             try:
-                connect = None
-                if electrum.URL.match(url)[2].endswith(".onion"):  # an onion server: through Tor
+                if tor.is_onion(electrum.URL.match(url)[2]):  # an onion server: through Tor
                     proxy = self.tor_proxy()
-                    connect = lambda h, p: tor.connect(proxy, h, p, isolation=addr)  # noqa: E731
-                body = json.dumps(electrum.address_txs(url, addr, connect)).encode()
+                    txs = tor.retrying(lambda key, wait: electrum.address_txs(
+                        url, addr, lambda h, p: tor.connect(proxy, h, p, key, wait)), addr, self.wanted)
+                else:
+                    txs = electrum.address_txs(url, addr, outside=self.outside())
+                body = json.dumps(txs).encode()
             except ValueError as e:
                 return self.reply(400, str(e).encode(), "text/plain; charset=utf-8")
             except Exception as e:  # server down, wrong port, TLS on a plain port, ...
@@ -242,6 +245,19 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                     msg += " (this port does not use SSL: choose TCP)"
                 return self.reply(502, msg.encode(), "text/plain; charset=utf-8")
             return self.reply(200, body, "application/json")
+
+        def wanted(self):
+            """False once the page has closed this request (search cancelled)."""
+            try:
+                ready, _, _ = select.select([self.connection], [], [], 0)
+                return not ready or self.connection.recv(1, socket.MSG_PEEK) != b""
+            except (OSError, ValueError):
+                return False
+
+        def outside(self):
+            """The page has warned that this server is not on your network, so it may be reached
+            there. Otherwise only addresses of your own network are (see home.py)."""
+            return self.headers.get("X-Outside") == "1"
 
         # ----- password -----
         def client(self):
@@ -286,6 +302,12 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             # ever granted), so a page you visit cannot log you in or change the password.
             if self.headers.get("X-Orange-Dots") != "1":
                 return self.reply(403, b"Missing header", "text/plain")
+            if self.path == "/forget":  # "Erase everything saved": what the server keeps in memory too
+                if not self.logged_in():
+                    return self.json(401, {"ok": False, "error": "login"})
+                electrum.forget()
+                tor.forget()
+                return self.json(200, {"ok": True})
             if gate is None:
                 return self.reply(404, b"Not found", "text/plain")
             try:
@@ -326,36 +348,37 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             return self.reply(404, b"Not found", "text/plain")
 
         def reply(self, code, body, ctype):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except ConnectionError:
+                self.close_connection = True  # the page did not wait for the answer
 
         def forward(self, base, path, via_tor=False, isolation=None, keep=False):
             url = base.rstrip("/") + path
             if via_tor:
                 try:
-                    status, body, ctype = tor.get(url, self.tor_proxy(), isolation)
+                    status, body, ctype = tor.get(url, self.tor_proxy(), isolation, self.wanted)
                     return self.reply(status, body, ctype if status < 400 else "text/plain; charset=utf-8")
                 except Exception as e:  # never fall back to a direct connection
                     return self.reply(502, f"Tor: {e or type(e).__name__}".encode(), "text/plain; charset=utf-8")
-            if keep:  # mempool.space: paced and over kept connections (see direct.py)
-                try:
-                    status, body, ctype = direct.get(url)
-                except Exception as e:  # no network, every IP down, ...
-                    return self.reply(502, f"Cannot reach {base}: {e or type(e).__name__}".encode(),
-                                      "text/plain; charset=utf-8")
-                return self.reply(status, body, ctype if status < 400 else "text/plain; charset=utf-8")
-            req = urllib.request.Request(url, headers={"User-Agent": "orange-dots"})
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    self.reply(r.status, r.read(), r.headers.get("Content-Type", "application/json"))
-            except urllib.error.HTTPError as e:
-                self.reply(e.code, e.read(), "text/plain")
-            except Exception as e:  # node down, name not resolving, ...
-                self.reply(502, f"Cannot reach {base}: {e}".encode(), "text/plain; charset=utf-8")
+                # mempool.space: paced and over kept connections. Your node: straight to it.
+                if keep:
+                    status, body, ctype = direct.get(url, self.wanted)
+                else:
+                    status, body, ctype = direct.get_node(url, self.outside())
+            except direct.Gone:
+                self.close_connection = True
+                return None
+            except Exception as e:  # no network, node down, name not resolving, ...
+                return self.reply(502, f"Cannot reach {base}: {e or type(e).__name__}".encode(),
+                                  "text/plain; charset=utf-8")
+            return self.reply(status, body, ctype if status < 400 else "text/plain; charset=utf-8")
 
         def log_message(self, fmt, *args):
             pass  # never print addresses to the console
@@ -424,6 +447,9 @@ def main():
         "defaultSource": default,
         "testnets": nets,
         "explorers": explorers,
+        # The same pages on mempool.space's .onion, for links when Tor is in use.
+        "onionExplorers": {k: tor.MEMPOOL_ONION + TEST_ONION_PATHS.get(k, "") for k, u in explorers.items()
+                           if u.startswith("https://mempool.space")},
         "nodeUrl": a.node if "node" in sources else None,
         "nodeFixed": node_fixed,
         "publicUrl": public if "public" in sources else None,
