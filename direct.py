@@ -6,7 +6,7 @@ blocked for a while: connections, even open ones, just hang. So lookups wait her
 turn, and the limit is respected rather than dodged by moving to another of its IPs.
 
 Connections are reused, and an IP that cannot be reached within a few seconds is skipped for
-a while in favour of the next one. Python standard library only.
+a while in favor of the next one. Python standard library only.
 """
 import http.client
 import socket

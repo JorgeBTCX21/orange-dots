@@ -555,7 +555,7 @@ async function loadPrices(moves, exact, cur) {
   const prices = moves.map((m) => {
     if (m.pending) return now;
     // The mempool returns the closest point at or before the block. If it is more than two
-    // hours away (sparse old data), interpolate between the neighbours on both sides instead.
+    // hours away (sparse old data), interpolate between the neighbors on both sides instead.
     const hit = hits.get(m.t);
     if (hit && (Math.abs(hit.t - m.t) <= 2 * 3600 || series.length < 2)) return hit.p;
     return interpolate(series, m.t) ?? hit?.p ?? null;
@@ -754,7 +754,7 @@ function syncSourceUi() {
   $('torHint').hidden = !(config.tor && publicNow && torOn());
 }
 
-// Theme: auto (follows the system) → light → dark. The chart re-reads its colours on render.
+// Theme: auto (follows the system) → light → dark. The chart re-reads its colors on render.
 const THEME_ICONS = {
   auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/>',
   light: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',

@@ -14,7 +14,7 @@
 - **A search keeps the settings it started with:** changing from Tor to direct, or editing the node, no longer applies to the addresses still to be looked up.
 - **No stragglers:** after cancelling a search (or an error), an address still waiting could go out a second later with the settings of the next one, for example without Tor. It is now dropped.
 - **€ / $ follows the chosen source:** after switching to *My node*, changing currency still asked the previous source, with the time of each transaction.
-- **Local names must lead home:** if a DNS sends a name like `node.lan` to the internet, nothing is sent there.
+- **Local names must lead home:** if a DNS server sends a name like `node.lan` to the internet, nothing is sent there.
 - **Tor for prices:** *Fulcrum / Electrs* with prices from mempool.space now offers Tor and warns that it sees your IP.
 - Asking for Tor on a server started without it is refused instead of going direct; the public mempool cannot redirect addresses elsewhere; cancelling drops the lookups still waiting; *Erase everything saved* also clears the server's memory; browsers are asked not to translate the page.
 - **PRIVACY.md corrected:** mempool.space does see the next addresses you have not used yet (about 20 receive and 20 change). The page now says so too.

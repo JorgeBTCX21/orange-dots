@@ -1,4 +1,4 @@
-// Applies the saved theme before the page paints, so there is no flash of the wrong colours.
+// Applies the saved theme before the page paints, so there is no flash of the wrong colors.
 (function () {
   var mode;
   try { mode = JSON.parse(localStorage.getItem('orange-dots-prefs') || '{}').theme; } catch (e) {}

@@ -11,7 +11,7 @@ COPY server.py direct.py home.py electrum.py tor.py auth.py ./
 COPY app ./app
 COPY --from=vendor /build/app/vendor ./app/vendor
 
-# Defaults = desktop behaviour (mempool.space, your node or your Electrum server).
+# Defaults = desktop behavior (mempool.space, your node or your Electrum server).
 # The Umbrel package sets SOURCES=node.
 # ALLOWED_HOSTS=*: on Umbrel the page arrives as umbrel.local, its IP or its Tailscale name,
 # behind Umbrel's own login proxy. The standalone docker-compose.yml sets it back to local names.
