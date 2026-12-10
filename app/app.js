@@ -1,9 +1,9 @@
 import { t, setLang, locale, guessLang } from './i18n.js';
 import { parseWallets, needsType } from './wallet.js';
 import { Chart } from './lib.js';
+import { SAT, compute, toMoves, validTxs } from './accounting.js';
 
 const $ = (id) => document.getElementById(id);
-const SAT = 1e8;
 const DAY = 86400;
 
 // ---------- Preferences (never the descriptor) ----------
@@ -95,10 +95,15 @@ async function txsOf(addr) {
   if (isPublicRoute(base)) await sleep(300 + Math.random() * 1700);
   // Your Electrum server, as typed in the page (the server may pin its own instead).
   const q = base === '/api/electrum' && !config.electrum?.fixed ? `?srv=${encodeURIComponent(electrumUrl())}` : '';
-  const all = await getJSON(base, `/address/${addr}/txs${q}`);
+  const page = async (path) => {
+    const list = await getJSON(base, `/address/${addr}/txs${path}${q}`);
+    if (!validTxs(list)) throw new Error(t('errBadData'));
+    return list;
+  };
+  const all = await page('');
   let confirmed = all.filter((x) => x.status.confirmed);
   while (confirmed.length >= 25) {
-    const next = await getJSON(base, `/address/${addr}/txs/chain/${confirmed[confirmed.length - 1].txid}${q}`);
+    const next = await page(`/chain/${confirmed[confirmed.length - 1].txid}`);
     if (!next.length) break;
     all.push(...next);
     confirmed = next;
@@ -109,12 +114,24 @@ async function txsOf(addr) {
 // Parallel requests: 4 to your own servers, 2 to mempool.space (fewer, spread out).
 const lanes = () => (isPublicRoute(routeFor(state.network, state.source)) ? 2 : 4);
 
-async function pool(items, n, fn) {
-  const res = new Array(items.length); let k = 0;
+// mempool.space limits address lookups, so the local server spaces them out (see direct.py).
+// Through Tor, or with another public mempool, it does not.
+const PACED_AFTER = 18;
+function isPaced() {
+  if (!isPublicRoute(routeFor(state.network, state.source)) || torOn()) return false;
+  try { return new URL(config.explorers[isTest(state.network) ? state.network : 'public']).hostname === 'mempool.space'; } catch { return false; }
+}
+
+// onDone(n) is called after each item, unless another one has already failed.
+async function pool(items, n, fn, onDone) {
+  const res = new Array(items.length); let k = 0, done = 0, failed = false;
   await Promise.all(Array.from({ length: n }, async () => {
-    while (k < items.length) {
+    while (k < items.length && !failed) {
       if (cancelled()) throw new Error(t('cancelled'));
-      const i = k++; res[i] = await fn(items[i], i);
+      const i = k++;
+      try { res[i] = await fn(items[i], i); } catch (e) { failed = true; throw e; }
+      done++;
+      if (onDone && !failed && !cancelled()) onDone(done);
     }
   }));
   return res;
@@ -123,6 +140,12 @@ async function pool(items, n, fn) {
 // Every wallet adds its addresses to one shared set, so a transfer between two of your
 // wallets counts only its fee, and the same transaction is never counted twice.
 async function scan(wallets, gap) {
+  const lookups = wallets.reduce((n, w) => n + (w.addresses ? w.addresses.length : w.deriver.chains.length * gap), 0);
+  $('paceNote').hidden = !(isPaced() && lookups > PACED_AFTER);
+  try { return await scanWallets(wallets, gap); } finally { $('paceNote').hidden = true; }
+}
+
+async function scanWallets(wallets, gap) {
   const mine = new Map(); const txs = new Map(); let used = 0;
   const many = wallets.length > 1;
   const take = (res) => res.forEach((list) => {
@@ -133,8 +156,9 @@ async function scan(wallets, gap) {
     const who = many ? `${w.label} · ` : '';
     if (w.addresses) {
       w.addresses.forEach((a) => mine.set(a, w.label));
-      status(`${who}${t('scanningAddrs', { n: w.addresses.length })}`, true);
-      take(await pool(w.addresses, lanes(), txsOf));
+      const show = (n) => status(`${who}${t('scanningAddrs', { n, total: w.addresses.length })}`, true);
+      show(0);
+      take(await pool(w.addresses, lanes(), txsOf, show));
       continue;
     }
     const der = w.deriver;
@@ -144,8 +168,10 @@ async function scan(wallets, gap) {
         const batch = Array.from({ length: gap }, (_, j) => i + j);
         const addrs = batch.map((idx) => der.address(c.pos, idx));
         addrs.forEach((a) => { if (!mine.has(a)) mine.set(a, w.label); });
-        status(`${who}${t('scanning', { chain: t(c.name), from: i, to: i + gap - 1 })}`, true);
-        const res = await pool(addrs, lanes(), txsOf);
+        const from = i;
+        const show = (n) => status(`${who}${t('scanning', { chain: t(c.name), from, to: from + gap - 1, n, total: gap })}`, true);
+        show(0);
+        const res = await pool(addrs, lanes(), txsOf, show);
         res.forEach((list, j) => { if (list.length) lastUsed = batch[j]; });
         take(res);
         i += gap;
@@ -173,39 +199,6 @@ function interpolate(series, ts) {
   while (b - a > 1) { const m = (a + b) >> 1; if (series[m].t <= ts) a = m; else b = m; }
   const f = (ts - series[a].t) / (series[b].t - series[a].t);
   return series[a].p + f * (series[b].p - series[a].p);
-}
-
-// ---------- Accounting ----------
-function toMoves(txs, mine) {
-  const now = Math.floor(Date.now() / 1000);
-  return txs.map((x) => {
-    const outs = x.vout.filter((o) => mine.has(o.scriptpubkey_address));
-    const ins = x.vin.filter((v) => v.prevout && mine.has(v.prevout.scriptpubkey_address));
-    const inSum = outs.reduce((s, o) => s + o.value, 0);
-    const outSum = ins.reduce((s, v) => s + v.prevout.value, 0);
-    // Which of your wallets the transaction touched (shown when there are several).
-    const who = [...new Set([...ins.map((v) => mine.get(v.prevout.scriptpubkey_address)), ...outs.map((o) => mine.get(o.scriptpubkey_address))])];
-    return { txid: x.txid, t: x.status.block_time || now, height: x.status.block_height ?? null, pending: !x.status.confirmed, net: inSum - outSum, who };
-  }).filter((m) => m.net !== 0).sort((a, b) => a.t - b.t);
-}
-
-function compute(moves, edits, now) {
-  let sats = 0, cost = 0, invested = 0, entries = 0;
-  const steps = [];
-  for (const m of moves) {
-    m.used = m.net > 0 && edits[m.txid] != null ? edits[m.txid] : m.price;
-    if (m.net > 0) {
-      const b = m.net / SAT;
-      sats += m.net; cost += b * m.used; invested += b * m.used; entries++;
-    } else {
-      const avg = sats > 0 ? cost / (sats / SAT) : 0;
-      sats += m.net; cost -= (-m.net / SAT) * avg;
-      if (sats <= 0) { sats = 0; cost = 0; }
-    }
-    steps.push({ t: m.t, avg: sats > 0 ? cost / (sats / SAT) : null });
-  }
-  const balance = sats / SAT, value = balance * now;
-  return { balance, cost, invested, entries, value, avg: balance > 0 ? cost / balance : 0, pnl: value - cost, pct: cost > 0 ? (value / cost - 1) * 100 : null, steps };
 }
 
 // ---------- Demo ----------
@@ -280,7 +273,7 @@ function status(text, busy = false, error = false) {
 }
 
 function render() {
-  if (!state) return;
+  if (!state?.moves) return; // nothing yet, or a scan is still running
   const { moves, now } = state;
   const edits = editsFor(state.currency);
   const r = compute(moves, edits, now);
@@ -385,7 +378,7 @@ function setTooltip(on) {
 function renderChart(r) {
   const { moves, series, now } = state;
   const nowTs = Date.now() / 1000;
-  const first = moves[0].t - 45 * DAY;
+  const first = Math.min(...moves.map((m) => m.t)) - 45 * DAY;
   const years = { '1': 1, '3': 3, '5': 5 }[prefs.range];
   const t0 = years ? Math.max(first, nowTs - years * 365 * DAY) : first;
 
@@ -476,7 +469,7 @@ function renderChart(r) {
 }
 
 function exportCsv() {
-  if (!state) return;
+  if (!state?.moves) return; // nothing yet, or a scan is still running
   const { moves, now, currency } = state;
   const rows = [['date', 'block', 'type', 'btc', `price_${currency}`, `cost_${currency}`, `value_now_${currency}`, 'return_pct', 'wallet', 'txid']];
   for (const m of moves) {
@@ -489,28 +482,40 @@ function exportCsv() {
 }
 
 // ---------- Flows ----------
-async function loadPrices(moves, exact) {
+// The price of each move, the series for the chart and the price now. Nothing in `moves` is
+// changed: the caller applies it all at once (setPrices), so a cancelled or failed load never
+// leaves two currencies mixed.
+async function loadPrices(moves, exact, cur) {
   status(t('loadingPrices'), true);
-  const cur = state.currency;
   const [series, nowP] = await Promise.all([priceHistory(cur).catch(() => []), getJSON(priceRoute(state.source), '/v1/prices')]);
   const now = nowP[cur];
+  if (!(now > 0)) throw new Error(t('errNoPrices'));
   let done = 0;
-  await pool(moves, 3, async (m) => {
-    if (m.pending) { m.price = now; return; }
+  const prices = await pool(moves, 3, async (m) => {
+    if (m.pending) return now;
     // The mempool returns the closest point at or before the block. If it is more than two
     // hours away (sparse old data), interpolate between the neighbours on both sides instead.
     const hit = exact ? await priceAt(cur, m.t).catch(() => null) : null;
-    if (hit && (Math.abs(hit.t - m.t) <= 2 * 3600 || series.length < 2)) m.price = hit.p;
-    else m.price = interpolate(series, m.t) ?? hit?.p ?? null;
+    if (cancelled()) throw new Error(t('cancelled'));
     if (exact) status(t('pricing', { n: ++done, total: moves.length }), true);
+    if (hit && (Math.abs(hit.t - m.t) <= 2 * 3600 || series.length < 2)) return hit.p;
+    return interpolate(series, m.t) ?? hit?.p ?? null;
   });
-  if (series.length < 20) { moves.forEach((m) => series.push({ t: m.t, p: m.price })); series.sort((a, b) => a.t - b.t); }
-  if (moves.some((m) => m.price == null)) throw new Error(t('errNoPrices'));
-  return { series, now };
+  if (cancelled()) throw new Error(t('cancelled'));
+  if (prices.some((p) => p == null)) throw new Error(t('errNoPrices'));
+  if (series.length < 20) { moves.forEach((m, i) => series.push({ t: m.t, p: prices[i] })); series.sort((a, b) => a.t - b.t); }
+  return { prices, series, now };
 }
 
-// While a scan runs: Analyze and Demo are disabled and Cancel is shown.
+function setPrices(moves, currency, { prices, series, now }) {
+  moves.forEach((m, i) => { m.price = prices[i]; });
+  Object.assign(state, { moves, currency, series, now });
+}
+
+// While a scan runs: Analyze, Demo and the currency are disabled and Cancel is shown.
 function busy(on) {
+  $('currency').disabled = on;
+  document.querySelectorAll('[data-cur]').forEach((b) => { b.disabled = on; });
   $('btnAnalyze').disabled = $('btnDemo').disabled = on;
   $('btnCancel').hidden = !on;
   if (on) abort = new AbortController();
@@ -533,23 +538,27 @@ async function reprice() {
   if (!state?.moves) return;
   busy(true);
   try {
-    state.currency = prefs.currency;
-    const { series, now } = await loadPrices(state.moves, !state.demo);
-    Object.assign(state, { series, now });
+    const cur = prefs.currency;
+    setPrices(state.moves, cur, await loadPrices(state.moves, !state.demo, cur));
     render();
     status(t('repriced', { cur: state.currency }));
   } catch (e) {
+    showCurrency(state.currency); // nothing changed: the figures stay in the previous one
     fail(e);
   } finally {
     busy(false);
   }
 }
 
-function setCurrency(cur) {
+function showCurrency(cur) {
   prefs.currency = cur; savePrefs();
   $('currency').value = cur;
   document.querySelectorAll('[data-cur]').forEach((b) => setOn(b, b.dataset.cur === cur));
   syncAdvanced();
+}
+
+function setCurrency(cur) {
+  showCurrency(cur);
   if (state?.moves) reprice();
 }
 
@@ -590,8 +599,7 @@ async function run(demo) {
       state.wallets = wallets.map((w) => w.label);
       if (!moves.length) throw new Error(t('errNoMoves'));
     }
-    const { series, now } = await loadPrices(moves, !demo);
-    Object.assign(state, { moves, series, now });
+    setPrices(moves, state.currency, await loadPrices(moves, !demo, state.currency));
     $('results').hidden = false;
     render();
     status(demo ? t('demoNotice') : (state.wallets.length > 1 ? `${t('nWallets', { n: state.wallets.length })} · ` : '') + t('done', { addrs: used, moves: moves.length }));

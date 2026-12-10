@@ -1,13 +1,13 @@
 # Stage 1: bundle the pinned JS libraries so the image works without any CDN.
 FROM node:20-alpine AS vendor
 WORKDIR /build
-COPY package.json build.mjs ./
-RUN npm install --no-audit --no-fund && mkdir -p app && node build.mjs
+COPY package.json package-lock.json build.mjs ./
+RUN npm ci --no-audit --no-fund && mkdir -p app && node build.mjs
 
 # Stage 2: tiny runtime (Python standard library only).
 FROM python:3.12-alpine
 WORKDIR /srv
-COPY server.py electrum.py tor.py auth.py ./
+COPY server.py direct.py electrum.py tor.py auth.py ./
 COPY app ./app
 COPY --from=vendor /build/app/vendor ./app/vendor
 

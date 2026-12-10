@@ -14,7 +14,7 @@ The page only talks to its own local server (`127.0.0.1:8735`, or the app on you
 | Desktop, **Fulcrum / Electrs** | Your Electrum server (host and port typed in the page, or `ELECTRUM_URL`) | The mempool chosen next to it: your node's or mempool.space. Never an address, but the block time of each of your transactions (to price it). If that mempool is mempool.space, those timestamps could help it guess which transactions are yours; with your node's mempool nothing leaves your network. | Nobody but you |
 | Desktop, **mempool.space** (your choice, with a warning on screen) | `https://mempool.space` | `https://mempool.space` | mempool.space: addresses and your IP. Never the xpub. |
 | Umbrel (`SOURCES=node,electrum`) | Your Electrs or Fulcrum app (or the Mempool app if neither is installed) | The Mempool app on your Umbrel | Nobody but you. The public source is disabled on the server. |
-| Testnet4 / Signet / Testnet3 (any mode) | `https://mempool.space/testnet4` (etc.) | Not requested (test coins have no price) | mempool.space: test addresses, worthless coins. On Umbrel always through Umbrel's Tor (`TOR=always`): your home IP is never shown, and nothing is sent if Tor is down. Turn off with `TESTNETS=false`. |
+| Testnet4 / Signet / Testnet3 (any mode) | `https://mempool.space/testnet4` (etc.) | Same source as mainnet: your node's mempool, or mempool.space if that is what you chose. Test coins have no price, so the chart uses bitcoin's; the request carries the block time of each test transaction, never an address. | mempool.space: test addresses, worthless coins. On Umbrel always through Umbrel's Tor (`TOR=always`): your home IP is never shown, and nothing is sent if Tor is down. Turn off with `TESTNETS=false`. |
 
 Allowed requests (anything else gets `403`):
 
@@ -31,7 +31,7 @@ Nothing else is contacted: no analytics, no telemetry, no update checks, no font
 
 ## What mempool.space can see, if you choose it
 
-- **Direct connection:** the addresses you look up and your IP. Requests go two at a time with random pauses of 0.3–2 s, but they still come from one IP, so it can link them and guess they belong to one wallet.
+- **Direct connection:** the addresses you look up and your IP. Requests go two at a time with random pauses of 0.3–2 s, but they still come from one IP and share a few kept connections, so it can link them and guess they belong to one wallet. After the first 18, address lookups are spaced 3.4 s apart to respect mempool.space's limit.
 - **Through Tor** (*Connection: Tor* in the page): the requests go to mempool.space's own `.onion` address, each address on its own Tor circuit (a different SOCKS username per address; Tor isolates them by default), with the same random pauses. mempool.space does not see your IP and cannot link the addresses by IP; it can still see the addresses and the timing. Tor must be running: Tor Browser (port 9150), the Tor service (9050) or the port you type. If it is not, nothing is sent: the server never falls back to a direct connection. Your own node and Electrum server are reached directly (they are on your network); a `.onion` mempool or Electrum server always goes through Tor. `TOR=false` hides the option; `TOR_PROXY=host:port` pins the proxy.
 - It never receives the xpub, so it cannot derive addresses you have not used yet.
 - For real savings, use **My node**. Use mempool.space for practice or for wallets you don't mind exposing.
@@ -59,7 +59,8 @@ Optional, to keep other people who use the same computer or network from opening
 - The password itself is never stored: only a PBKDF2-SHA256 hash (600,000 rounds, random salt) in `auth.json`, in your settings folder (`%APPDATA%\OrangeDots` on Windows, `~/Library/Application Support/OrangeDots` on macOS, `~/.config/orange-dots` on Linux) or in `/data` in Docker and on Umbrel.
 - With a password set, the server serves only the login page until you log in: the app, its configuration (your node's address) and every data request answer `401`.
 - The session is an `HttpOnly`, `SameSite=Strict` cookie with a random token, valid for 12 hours or until the server restarts. Changing or removing the password asks for the current one and logs every other session out.
-- Wrong passwords wait one second each; after 5 in a row from one address, that address waits 60 seconds.
+- Wrong passwords wait one second each; after 5 in a row from one address, that address waits 60 seconds. Guesses sent at the same time count too. On Umbrel and StartOS every visitor reaches the app through the system's proxy, so the wait applies to everyone at once.
+- If `auth.json` exists but is damaged, the app stays locked. Delete the file and restart to remove the password.
 - Over plain HTTP on your network (e.g. Umbrel on `umbrel.local`) the password travels unencrypted inside your LAN or Tailscale tunnel (Tailscale encrypts it).
 
 ## Checking the downloads

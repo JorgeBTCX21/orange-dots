@@ -48,6 +48,7 @@ import urllib.request
 import webbrowser
 
 import auth
+import direct
 import electrum
 import tor
 
@@ -83,6 +84,7 @@ CSP = "; ".join([
 
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 # Files the login page needs before you are logged in. Nothing here reveals your setup.
+LOGIN_FONT = re.compile(r"/vendor/fonts/[A-Za-z0-9-]+\.woff2")
 LOGIN_FILES = {"/login.html", "/login.js", "/styles.css", "/theme.js", "/icon.svg", "/vendor/fonts.css"}
 TEST_ONION_PATHS = {"testnet4": "/testnet4", "signet": "/signet", "testnet": "/testnet"}
 
@@ -126,7 +128,7 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                 return self.reply(421, b"Unknown host", "text/plain")
             path = urllib.parse.urlsplit(self.path).path
             logged_in = self.logged_in()
-            if not logged_in and path not in LOGIN_FILES and not path.startswith("/vendor/fonts/"):
+            if not logged_in and path not in LOGIN_FILES and not LOGIN_FONT.fullmatch(path):
                 if path.startswith(("/api/", "/auth/")) or path in ("/config.json", "/tor-status"):
                     return self.reply(401, b"Login required", "text/plain")
                 return self.redirect("/login.html")
@@ -173,8 +175,18 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                     via_tor = True
                 # One circuit per address (the "next page" of the same address reuses it).
                 am = re.match(r"address/([a-zA-Z0-9]+)/", m["rest"])
-                return self.forward(base, "/api/" + m["rest"], via_tor, am.group(1) if am else None)
+                return self.forward(base, "/api/" + m["rest"], via_tor, am.group(1) if am else None,
+                                    keep=m["src"] != "node")
             return super().do_GET()
+
+        def do_HEAD(self):
+            # Same rules as GET; only the page's own files answer HEAD.
+            if "*" not in hosts and host_name(self.headers.get("Host")) not in hosts:
+                return self.reply(421, b"", "text/plain")
+            path = urllib.parse.urlsplit(self.path).path
+            if not self.logged_in() and path not in LOGIN_FILES:
+                return self.redirect("/login.html")
+            return super().do_HEAD()
 
         def tor_proxy(self):
             if tor_cfg is None:
@@ -261,6 +273,13 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             self.wfile.write(body)
 
         def do_POST(self):
+            # Read the (small) body first, even to refuse it: closing a connection with unread
+            # data resets it, and the browser would never see the answer.
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                size = -1
+            body = self.rfile.read(size) if 0 <= size <= 4096 else None
             if "*" not in hosts and host_name(self.headers.get("Host")) not in hosts:
                 return self.reply(421, b"Unknown host", "text/plain")
             # The custom header keeps other websites from posting here (no CORS preflight is
@@ -270,10 +289,9 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             if gate is None:
                 return self.reply(404, b"Not found", "text/plain")
             try:
-                size = int(self.headers.get("Content-Length") or 0)
-                if size > 4096:
+                if body is None:
                     raise ValueError
-                data = json.loads(self.rfile.read(size) or b"{}")
+                data = json.loads(body or b"{}")
                 if not isinstance(data, dict):
                     raise ValueError
             except ValueError:
@@ -315,7 +333,7 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
             self.end_headers()
             self.wfile.write(body)
 
-        def forward(self, base, path, via_tor=False, isolation=None):
+        def forward(self, base, path, via_tor=False, isolation=None, keep=False):
             url = base.rstrip("/") + path
             if via_tor:
                 try:
@@ -323,6 +341,13 @@ def make_handler(bases, explorers, client_config, electrum_cfg=None, node_editab
                     return self.reply(status, body, ctype if status < 400 else "text/plain; charset=utf-8")
                 except Exception as e:  # never fall back to a direct connection
                     return self.reply(502, f"Tor: {e or type(e).__name__}".encode(), "text/plain; charset=utf-8")
+            if keep:  # mempool.space: paced and over kept connections (see direct.py)
+                try:
+                    status, body, ctype = direct.get(url)
+                except Exception as e:  # no network, every IP down, ...
+                    return self.reply(502, f"Cannot reach {base}: {e or type(e).__name__}".encode(),
+                                      "text/plain; charset=utf-8")
+                return self.reply(status, body, ctype if status < 400 else "text/plain; charset=utf-8")
             req = urllib.request.Request(url, headers={"User-Agent": "orange-dots"})
             try:
                 with urllib.request.urlopen(req, timeout=60) as r:
@@ -415,6 +440,9 @@ def main():
         print(f"  sources: {', '.join(sources)} (default {default})")
         if gate.enabled():
             print("  password: required" + (" (APP_PASSWORD)" if gate.fixed else ""))
+        if gate.damaged:
+            print(f"  password: the file {a.auth_file} is damaged, so the app stays locked.")
+            print("            Delete that file and start again to remove the password.")
         if "node" in sources:
             print(f"  node:    {a.node}")
         if electrum_cfg:

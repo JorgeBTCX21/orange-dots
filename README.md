@@ -117,7 +117,7 @@ Test networks use public mempool.space instances: test coins are worthless.
 ## Build and releases
 
 ```sh
-npm install && npm run build   # optional: bundles the JS libraries into app/vendor/ (offline)
+npm ci && npm run build        # optional: bundles the JS libraries into app/vendor/ (offline)
 git tag v0.1.0 && git push --tags
 ```
 

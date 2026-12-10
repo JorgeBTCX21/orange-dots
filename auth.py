@@ -7,10 +7,14 @@ when the server starts, takes precedence and cannot be changed from the page.
 Sessions live in memory: an HttpOnly, SameSite=Strict cookie holding a random token,
 valid for 12 hours or until the server restarts. Wrong passwords are slowed down and,
 after several in a row from the same address, refused for a while.
+
+If the file exists but cannot be read, the app stays locked: a damaged file must not open it.
+Deleting the file removes the password.
 """
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
 import sys
@@ -44,6 +48,20 @@ class AuthError(Exception):
     pass
 
 
+def _load(path):
+    """The stored record, or ValueError/OSError if it is not exactly what set_password writes."""
+    with open(path, encoding="utf-8") as f:
+        rec = json.load(f)
+    if not isinstance(rec, dict):
+        raise ValueError("not a password file")
+    salt, digest, n = rec.get("salt"), rec.get("hash"), rec.get("iterations")
+    if not (isinstance(salt, str) and isinstance(digest, str) and type(n) is int and 0 < n <= 10_000_000):
+        raise ValueError("not a password file")
+    if len(bytes.fromhex(salt)) < 8 or len(bytes.fromhex(digest)) != 32:
+        raise ValueError("not a password file")
+    return {"salt": salt, "hash": digest, "iterations": n}
+
+
 class Auth:
     def __init__(self, path=None, fixed_password=None):
         self.path = path
@@ -52,21 +70,21 @@ class Auth:
         self.sessions = {}   # token -> expiry
         self.fails = {}      # client address -> (count, locked until)
         self.record = None   # {"salt", "hash", "iterations"}
+        self.damaged = False  # there is a password file, but it cannot be read
         if fixed_password:
             salt = secrets.token_bytes(16)
             self.record = {"salt": salt.hex(), "hash": _hash(fixed_password, salt, ITERATIONS).hex(), "iterations": ITERATIONS}
-        elif path and os.path.isfile(path):
+        elif path:
             try:
-                with open(path, encoding="utf-8") as f:
-                    rec = json.load(f)
-                if {"salt", "hash", "iterations"} <= set(rec):
-                    self.record = rec
+                self.record = _load(path)
+            except FileNotFoundError:
+                pass  # no password set
             except (OSError, ValueError):
-                pass
+                self.damaged = True
 
     # ----- password -----
     def enabled(self):
-        return self.record is not None
+        return self.damaged or self.record is not None
 
     def can_change(self):
         return not self.fixed and bool(self.path)
@@ -77,19 +95,26 @@ class Auth:
         return hmac.compare_digest(got, bytes.fromhex(rec["hash"]))
 
     def locked_for(self, client):
-        count, until = self.fails.get(client, (0, 0))
-        return max(0, int(until - time.time()))
+        _, until = self.fails.get(client, (0, 0))
+        return max(0, math.ceil(until - time.monotonic()))
 
     def check(self, password, client):
-        """True if the password is right. Raises AuthError while the client is locked out."""
-        wait = self.locked_for(client)
-        if wait:
-            raise AuthError(f"locked:{wait}")
-        if self.enabled() and self._matches(password):
-            self.fails.pop(client, None)
+        """True if the password is right. Raises AuthError while the client is locked out.
+
+        The attempt is counted before the password is checked, so guesses sent at the same
+        time cannot slip past the limit."""
+        if self.damaged:
+            raise AuthError("damaged")
+        with self.lock:
+            wait = self.locked_for(client)
+            if wait:
+                raise AuthError(f"locked:{wait}")
+            count = self.fails.get(client, (0, 0))[0] + 1
+            self.fails[client] = (0, time.monotonic() + LOCK_SECONDS) if count >= MAX_FAILS else (count, 0)
+        if self.record is not None and self._matches(password):
+            with self.lock:
+                self.fails.pop(client, None)
             return True
-        count = self.fails.get(client, (0, 0))[0] + 1
-        self.fails[client] = (0, time.time() + LOCK_SECONDS) if count >= MAX_FAILS else (count, 0)
         time.sleep(1)  # slows down guessing even before the lockout
         return False
 
@@ -106,6 +131,8 @@ class Auth:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(rec, f)
+                f.flush()
+                os.fsync(f.fileno())  # a power cut must not leave a half-written file
             try:
                 os.chmod(tmp, 0o600)
             except OSError:

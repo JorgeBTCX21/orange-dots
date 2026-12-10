@@ -21,6 +21,8 @@ jobs:
         with:
           node-version: "20"
       - name: Build vendored libraries and fonts
-        run: npm install --no-audit --no-fund && node build.mjs
+        run: npm ci --no-audit --no-fund && node build.mjs
+      - name: Accounting tests
+        run: node --test tests/accounting.test.mjs
       - name: Privacy tests
         run: python -m unittest discover -s tests -v

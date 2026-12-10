@@ -46,7 +46,7 @@ jobs:
         with:
           node-version: 20
       - name: Bundle JS libraries (offline)
-        run: npm install --no-audit --no-fund && npm run build
+        run: npm ci --no-audit --no-fund && npm run build
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

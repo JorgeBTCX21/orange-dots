@@ -6,6 +6,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
@@ -142,6 +143,51 @@ class Password(unittest.TestCase):
         again = auth.Auth(self.file)
         self.assertTrue(again.enabled())
         self.assertTrue(again.check("correct horse", "x"))
+
+    def test_lockout_holds_with_simultaneous_guesses(self):
+        self.gate.set_password("correct horse")
+        tried = []
+        matches = self.gate._matches
+        self.gate._matches = lambda pw: tried.append(pw) or matches(pw)
+
+        def guess():
+            try:
+                self.gate.check("nope", "10.0.0.9")
+            except auth.AuthError:
+                pass
+        threads = [threading.Thread(target=guess) for _ in range(60)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        self.assertEqual(len(tried), auth.MAX_FAILS)
+        self.assertGreater(self.gate.locked_for("10.0.0.9"), 0)
+        self.assertTrue(self.gate.check("correct horse", "10.0.0.10"))  # others are not locked out
+
+    def test_damaged_file_keeps_the_app_locked(self):
+        self.gate.set_password("correct horse")
+        with open(self.file) as f:
+            good = json.load(f)
+        bad = ["", "{broken", "[]", "{}", json.dumps({**good, "salt": "zz"}), json.dumps({**good, "hash": ""}),
+               json.dumps({**good, "iterations": 0}), json.dumps({**good, "iterations": "many"})]
+        for text in bad:
+            with open(self.file, "w") as f:
+                f.write(text)
+            gate = auth.Auth(self.file)
+            _, url = serve(server.make_handler({}, {}, {}, gate=gate))
+            self.assertEqual(call(url + "/config.json")[0], 401, text)
+            code, _, body = call(url + "/auth/login", "POST", {"password": "correct horse"})
+            self.assertEqual((code, json.loads(body)["error"]), (400, "damaged"), text)
+            self.assertEqual(call(url + "/auth/password", "POST", {"new": "hijacked!!"})[0], 401, text)
+        os.remove(self.file)  # the way out: delete the file
+        self.assertFalse(auth.Auth(self.file).enabled())
+
+    def test_no_way_around_the_login(self):
+        self.set_password("correct horse")
+        for path in ("/vendor/fonts/../../app.js", "/vendor/fonts/%2e%2e/%2e%2e/app.js", "/vendor/fonts/"):
+            self.assertEqual(call(self.url + path)[0], 302, path)
+        self.assertEqual(call(self.url + "/app.js", "HEAD")[0], 302)
+        self.assertEqual(call(self.url + "/login.html", "HEAD")[0], 200)
 
     def test_fixed_password(self):
         gate = auth.Auth(self.file, "from the env")

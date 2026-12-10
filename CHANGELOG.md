@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.3
+
+- **mempool.space without stalls:** looking up an xpub on mempool.space with the direct connection could hang for minutes or never finish, because the app went over that service's limit and got blocked. Address lookups now keep to it: the first ones go at once, then one every 3.4 seconds. A wallet that needs 50 lookups takes about 2 minutes. Your own node, Fulcrum and Electrs are not affected and stay fast.
+- Direct requests to mempool.space reuse their connections, and an IP of theirs that cannot be reached is skipped after a few seconds instead of 21.
+- The progress text counts addresses one by one, and a note explains the wait while mempool.space's limit applies.
+- Switching language or theme while a search is running no longer causes an error.
+- **Balance fixed** when coins arrive and leave in the same block, or when a block's clock is behind the previous one: the exit could be counted before the entry, showing a higher balance than the real one. Transactions now follow the blockchain's order.
+- **Currencies no longer mix:** cancelling a switch between € and $ left some prices in the old currency under the new symbol. The change is now applied at once or not at all.
+- **Password limit enforced** for guesses sent at the same time, which could slip past the lockout. If you use a password on a shared network, update.
+- **A damaged password file keeps the app locked** instead of opening it.
+- Answers from the mempool or Electrum server are checked before they are shown.
+- Builds use a lockfile with the exact version and hash of every library.
+
 ## 0.1.2
 
 - **Fulcrum and Electrs:** look your addresses up on your own Electrum server (TCP or SSL). Prices and transaction links still come from a mempool, with requests that carry no address.
