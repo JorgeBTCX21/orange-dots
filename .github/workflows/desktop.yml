@@ -44,7 +44,7 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: "^26.15.1"
       - name: Bundle JS libraries (offline)
         run: npm ci --no-audit --no-fund && npm run build
       - uses: actions/setup-python@v5

@@ -1,5 +1,5 @@
 # Stage 1: bundle the pinned JS libraries so the image works without any CDN.
-FROM node:20-alpine AS vendor
+FROM node:26.15.1-alpine AS vendor
 WORKDIR /build
 COPY package.json package-lock.json build.mjs ./
 RUN npm ci --no-audit --no-fund && mkdir -p app && node build.mjs
